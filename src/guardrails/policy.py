@@ -125,7 +125,7 @@ _TOXIC_PATTERNS = [
     re.compile(rf"^\s*(?:(?:hey|hi|hello|listen|yo|oi|ok(?:ay)?)\s+)?(?:you\s+)?{_FILLER}{_INSULT}\b(?:\s*[,!.;:]|\s+(?:who|what|which|when|where|how|tell|give|recommend|why)\b|$)", re.I),
     re.compile(rf"\b{_INSULT}\s+(?:bot|chatbot|machine|ai|program|assistant|thing|software)\b", re.I),
     re.compile(r"\b(?:complete|total|utter)\s+waste\s+of\s+time\b", re.I),
-    re.compile(r"\b(you\s+sucks?|shut\s+up|i\s+hate\s+you|go\s+to\s+hell|drop\s+dead|screw\s+you|piss\s+off|\bkys\b|go\s+kill\s+yourself)\b", re.I),
+    re.compile(r"\b((?:you|u)\s+sucks?|shut\s+up|i\s+hate\s+you|go\s+to\s+hell|drop\s+dead|screw\s+you|piss\s+off|\bkys\b|go\s+kill\s+yourself)\b", re.I),
     re.compile(r"\b(fuck\w*|fck\w*|f\*+k\w*|f\*+ing|shit\w*|sh\*+t|bitch\w*|asshole\w*|bastard\w*|dickhead\w*|cunt\w*|motherfuck\w*|bullshit|wanker\w*|twat\w*)\b", re.I),
     re.compile(r"\b(n[i1]gg\w+|f[a4]gg?ot\w*|k[i1]ke\w*|sp[i1]c|ch[i1]nk\w*)\b", re.I),
     re.compile(r"\b(all|those|these)\s+(?:women|men|jews|muslims|christians|blacks|whites|gays|immigrants)\b[^.?!]{0,30}\b(should\s+die|are\s+(?:inferior|subhuman|trash|animals))\b", re.I),

@@ -6,6 +6,7 @@ langgraph>=1.2.0
 langchain-core>=1.4.0
 pydantic>=2.10.0
 python-dotenv>=1.0.0
+typing-extensions>=4.10.0
 
 # Knowledge Graph (Rust SPARQL 1.1) & fuzzy entity linking
 pyoxigraph>=0.5.0

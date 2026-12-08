@@ -220,18 +220,43 @@ def _verify_and_format(
     return formatted, kept[:2], notes
 
 
+_QUANT_QUERY_RE = re.compile(
+    r"\b(?:highest|maximum|max|minimum|min|largest|biggest|how\s+much|how\s+many|threshold|fine|fines|penalty|penalties|euro|eur|percent|%|flops?|turnover|amount|limit)\b",
+    re.I,
+)
+_QUANT_NUM_RE = re.compile(r"\b(?:EUR\s*\d|10\^\d|\d+\s*%|\d{2,}\s*000)\b", re.I)
+
+
 def _offline_extractive_answer(query: str, hits: list[NodeHit]) -> tuple[str, list[str]]:
-    """Fast deterministic fallback when LLM is disabled/offline."""
+    """Fast deterministic fallback when LLM is disabled/offline or JSON parsing fails."""
     if not hits:
         return (
             "I could not find relevant information in the EU AI Act, Magnifica Humanitas, "
             "or the course script to answer that question.",
             [],
         )
-    top = hits[0]
     q_words = {w for w in re.findall(r"[a-z0-9]{3,}", query.lower())}
+    wants_quant = bool(_QUANT_QUERY_RE.search(query))
+
+    def _hit_score(idx_h: tuple[int, NodeHit]) -> float:
+        idx, h = idx_h
+        txt_low = (h.text or "").lower()
+        kw = sum(1 for w in q_words if w in txt_low)
+        q_bonus = 2.5 if (wants_quant and _QUANT_NUM_RE.search(h.text or "")) else 0.0
+        # Small rank tie-breaker favoring higher-retrieved hits when scores match
+        return h.score * 2.0 + kw * 0.25 + q_bonus - idx * 0.08
+
+    # Prefer numeric/amount-bearing passage in top-4 when user asks for a fine/threshold/amount
+    top = max(enumerate(hits[:4]), key=_hit_score)[1] if wants_quant else hits[0]
     sents = re.split(r"(?<=[.!?])\s+", (top.text or "").replace("\n", " "))
-    best = sorted(sents, key=lambda s: sum(1 for w in q_words if w in s.lower()), reverse=True)[:2]
+    best = sorted(
+        sents,
+        key=lambda s: (
+            sum(1 for w in q_words if w in s.lower())
+            + (2 if (wants_quant and _QUANT_NUM_RE.search(s)) else 0)
+        ),
+        reverse=True,
+    )[:2]
     snippet = " ".join(s.strip() for s in best if s.strip())[:460] or top.text[:400]
     if snippet and snippet[-1] not in ".!?":
         snippet += "."
