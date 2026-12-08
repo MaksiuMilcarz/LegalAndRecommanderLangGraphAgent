@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -94,7 +95,9 @@ class LegalKBStore:
         self.embedding_model_name = embedding_model_name
         self._embedder = embedder
 
-        self._conn: Optional[sqlite3.Connection] = None
+        self._local = threading.local()
+        self._conns: list[sqlite3.Connection] = []
+        self._conn_lock = threading.Lock()
         self.embeddings: Optional[np.ndarray] = None  # float32 in RAM for fast BLAS dot product
         self.emb_node_ids: list[str] = []
         self.tier_row_indices: dict[str, np.ndarray] = {}
@@ -112,16 +115,24 @@ class LegalKBStore:
         return self._embedder
 
     def conn(self) -> sqlite3.Connection:
-        if self._conn is None:
+        c = getattr(self._local, "conn", None)
+        if c is None:
             c = sqlite3.connect(str(self.db_path), check_same_thread=False)
             c.row_factory = sqlite3.Row
-            self._conn = c
-        return self._conn
+            self._local.conn = c
+            with self._conn_lock:
+                self._conns.append(c)
+        return c
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._conn_lock:
+            for c in self._conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            self._conns.clear()
+        self._local = threading.local()
 
     def compute_manifest(self, docs_dir: Path, with_dense: bool = True) -> dict:
         files = {}

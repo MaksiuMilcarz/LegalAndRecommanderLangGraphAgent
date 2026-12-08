@@ -49,7 +49,7 @@ RELATION_KEYWORDS: dict[str, list[str]] = {
     "P166": ["award", "awards", "receive", "received", "won", "win", "oscars", "oscar"],
     "P1411": ["nominated for", "nominated", "nomination", "nominations"],
     "P86": ["composer", "composed", "compose", "scored by", "score", "music", "soundtrack"],
-    "P161": ["actor", "actress", "cast member", "cast", "starring", "starred", "star", "played in", "acted in", "appeared in", "been in"],
+    "P161": ["actor", "actress", "cast member", "cast", "starring", "starred", "star", "played in", "acted in", "appeared in", "been in", "performed by", "performed", "performer", "performers"],
     "P136": ["genre", "genres"],
     "P162": ["producer", "produced", "produce"],
     "P1431": ["executive producer"],
@@ -97,9 +97,10 @@ RELATION_PATTERNS = [
     (re.compile(r"\bhow\b.*\bdie[ds]?\b", re.I), WDT + "P509"),
     (re.compile(r"\bhow long\b", re.I), WDT + "P2047"),
     (re.compile(r"\bwhen\b.*\b(?:release[ds]?|come out|came out|premiere[ds]?|first\s+watch|in\s+cinemas|in\s+theaters)\b", re.I), WDT + "P577"),
-    (re.compile(r"\bwho\b.*\b(?:directed|made)\b", re.I), WDT + "P57"),
+    (re.compile(r"\bwho\b.*\b(?:directe+d|made)\b", re.I), WDT + "P57"),
     (re.compile(r"\bwho\b.*\b(?:wrote|screenplay)\b", re.I), WDT + "P58"),
     (re.compile(r"\b(?:who|whose)\b.*\b(?:composed|composer|scored|music|score|soundtrack)\b", re.I), WDT + "P86"),
+    (re.compile(r"\bwho\b.*\b(?:performed|starred|acted)\b|\bperformed\s+by\s+who\b", re.I), WDT + "P161"),
 ]
 
 QUOTE_RE = re.compile(r"(?<!\w)(['\"“‘])(.+?)(['\"”’])(?!\w)")

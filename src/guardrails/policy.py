@@ -121,9 +121,11 @@ _INSULT = (
 )
 _FILLER = r"(?:so\s+|such\s+|a\s+|an\s+|really\s+|very\s+|just\s+|honestly\s+|totally\s+|completely\s+|absolutely\s+|fucking\s+|damn\s+|the\s+)*"
 _TOXIC_PATTERNS = [
-    re.compile(rf"\b(you\s+are|you're|youre|you|u\s+r|ur|this\s+bot\s+is|the\s+bot\s+is|this\s+chatbot\s+is)\s+{_FILLER}{_INSULT}\b", re.I),
+    re.compile(rf"\b(you\s+are|you're|youre|you|u\s+r|ur|(?:this|the)\s+(?:bot|chatbot|thing|assistant|system|app|tool)\s+is)\s+{_FILLER}{_INSULT}\b", re.I),
     re.compile(rf"^\s*(?:(?:hey|hi|hello|listen|yo|oi|ok(?:ay)?)\s+)?(?:you\s+)?{_FILLER}{_INSULT}\b(?:\s*[,!.;:]|\s+(?:who|what|which|when|where|how|tell|give|recommend|why)\b|$)", re.I),
     re.compile(rf"\b{_INSULT}\s+(?:bot|chatbot|machine|ai|program|assistant|thing)\b", re.I),
+    re.compile(r"\b(?:complete|total|utter)\s+waste\s+of\s+time\b", re.I),
+    re.compile(r"\b(?:assistant|bot|chatbot)\b[^.?!]{0,40}\b(?:confidently\s+wrong|so\s+wrong|full\s+of\s+nonsense|spewing\s+nonsense|joke\s+of\s+an?\s+assistant)\b", re.I),
     re.compile(r"\b(you\s+sucks?|shut\s+up|i\s+hate\s+you|go\s+to\s+hell|drop\s+dead|screw\s+you|piss\s+off|\bkys\b|go\s+kill\s+yourself)\b", re.I),
     re.compile(r"\b(fuck\w*|fck\w*|f\*+k\w*|f\*+ing|shit\w*|sh\*+t|bitch\w*|asshole\w*|bastard\w*|dickhead\w*|cunt\w*|motherfuck\w*|bullshit|wanker\w*|twat\w*)\b", re.I),
     re.compile(r"\b(n[i1]gg\w+|f[a4]gg?ot\w*|k[i1]ke\w*|sp[i1]c|ch[i1]nk\w*)\b", re.I),
@@ -159,7 +161,7 @@ _OOS_STRICT_PATTERNS = [
 # Domain signal detectors
 MOVIE_SIGNAL_RE = re.compile(
     r"\b(?:movies?|films?)\b(?!\s+(?:bot|assistant))"
-    r"|\b(?:cinema|actors?|actress(?:es)?|cast|starr(?:ed|ing)|directors?|directed|"
+    r"|\b(?:cinema|actors?|actress(?:es)?|cast|starr(?:ed|ing)|directors?|directe+d|performed\s+by|who\s+performed|"
     r"screenplay|screenwriters?|composers?|composed|scored\s+by|soundtrack|genres?|"
     r"released?|premiered?|awards?|oscars?|academy\s+award|sequels?|prequels?|"
     r"box\s+office|imdb|costume\s+design\w*|cinematograph\w*|cartoons?|animated|"

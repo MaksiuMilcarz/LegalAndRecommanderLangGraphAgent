@@ -17,6 +17,7 @@ import pickle
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import unicodedata
 from collections import Counter, defaultdict
@@ -245,7 +246,9 @@ class KGStore:
         self.pickle_path = self.sqlite_path.with_suffix(".pkl")
 
         self.ox_store: Optional[ox.Store] = None
-        self._sql_conn: Optional[sqlite3.Connection] = None
+        self._sql_local = threading.local()
+        self._sql_conns: list[sqlite3.Connection] = []
+        self._sql_lock = threading.Lock()
 
         # Fast in-memory indexes loaded from pickle in ~0.3s
         self.uri_to_label: dict[str, str] = {}
@@ -298,17 +301,25 @@ class KGStore:
             return False
 
     def close(self) -> None:
-        if self._sql_conn is not None:
-            self._sql_conn.close()
-            self._sql_conn = None
+        with self._sql_lock:
+            for c in self._sql_conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            self._sql_conns.clear()
+        self._sql_local = threading.local()
         self.ox_store = None
 
     def sql(self) -> sqlite3.Connection:
-        if self._sql_conn is None:
+        c = getattr(self._sql_local, "conn", None)
+        if c is None:
             c = sqlite3.connect(str(self.sqlite_path), check_same_thread=False)
             c.row_factory = sqlite3.Row
-            self._sql_conn = c
-        return self._sql_conn
+            self._sql_local.conn = c
+            with self._sql_lock:
+                self._sql_conns.append(c)
+        return c
 
     def build(self, dataset_dir: Path) -> dict:
         """One-time fast build of pyoxigraph store + SQLite FTS5 + pickle + dense CF."""
