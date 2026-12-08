@@ -69,6 +69,7 @@ def main() -> None:
     ap.add_argument("--room", type=str, default="cli", help="Room/thread ID for checkpointed state.")
     ap.add_argument("--offline", action="store_true", help="Run without calling oMLX (deterministic + extractive).")
     ap.add_argument("--reasoning", choices=("off", "auto", "always"), default=None, help="Adaptive CoT mode for RAG (default: auto).")
+    ap.add_argument("--routing", choices=("semantic", "fast"), default=None, help="Router mode: semantic (DB-grounded LLM-first, default) or fast (deterministic-first).")
     ap.add_argument("--no-tags", action="store_true", help="Disable [FACTUAL]/[REC.]/[RAG]/[GUARDRAILS] prefix tags.")
     ap.add_argument("--parallel-rag", action="store_true", help="Split RAG evidence extraction across 2 parallel oMLX calls.")
     ap.add_argument("--trace", action="store_true", help="Print latency/token/citation telemetry per turn.")
@@ -106,6 +107,7 @@ def main() -> None:
         enable_llm=not args.offline,
         enable_tags=not args.no_tags,
         reasoning_mode=args.reasoning,
+        routing_mode=args.routing,
         parallel_rag_extract=args.parallel_rag,
     )
     try:
@@ -115,6 +117,8 @@ def main() -> None:
             if args.trace:
                 print(json.dumps({
                     "route": res.route,
+                    "routing_mode": res.routing_mode,
+                    "topic_action": res.topic_action,
                     "safety_labels": res.safety_labels,
                     "tier_used": res.tier_used,
                     "citations": res.citations,
@@ -135,7 +139,7 @@ def main() -> None:
             run_speakeasy(agent)
             return
 
-        mode_str = "offline" if args.offline else f"live oMLX | reasoning={agent.reasoning_mode}"
+        mode_str = "offline" if args.offline else f"live oMLX | routing={agent.routing_mode} | reasoning={agent.reasoning_mode}"
         print(f"Agent ready in {agent.startup_timings_s['total_startup']:.2f}s ({mode_str}).")
         print("Commands: /clear (reset room), /trace (toggle telemetry), /quit")
         show_trace = args.trace
@@ -161,7 +165,8 @@ def main() -> None:
             print(f"BOT> {res.reply}")
             if show_trace:
                 print(
-                    f"  [trace] route={res.route} labels={res.safety_labels} tier={res.tier_used or '-'} "
+                    f"  [trace] route={res.route} topic={res.topic_action or '-'} routing={res.routing_mode} "
+                    f"labels={res.safety_labels} tier={res.tier_used or '-'} "
                     f"total={res.total_ms:.1f}ms llm={res.llm_ms:.1f}ms({res.llm_calls}c/{res.llm_retries}r, "
                     f"{res.prompt_tokens}+{res.completion_tokens} tok, think={res.used_thinking}) action={res.action}"
                 )

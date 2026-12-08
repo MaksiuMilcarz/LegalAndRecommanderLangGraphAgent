@@ -670,6 +670,7 @@ def main() -> None:
     ap.add_argument("--concurrent", action="store_true", help="Run 3-room concurrent throughput test.")
     ap.add_argument("--workers", type=int, default=1, help="Parallel worker threads for live RAG eval (recommended: 3).")
     ap.add_argument("--reasoning", choices=("off", "auto", "always"), default="auto", help="Adaptive CoT mode for RAG.")
+    ap.add_argument("--routing", choices=("semantic", "fast"), default=None, help="Router mode: semantic (LLM-first) or fast (deterministic-first).")
     ap.add_argument("--parallel-rag", action="store_true", help="Use 2-way parallel Qwen3.5 RAG extractor.")
     args = ap.parse_args()
 
@@ -679,6 +680,7 @@ def main() -> None:
         settings=settings,
         enable_llm=live,
         reasoning_mode=args.reasoning,
+        routing_mode=args.routing,
         parallel_rag_extract=args.parallel_rag,
     )
     if live:
@@ -713,6 +715,7 @@ def main() -> None:
     diag: dict[str, Any] = {
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "mode": "live" if live else "offline",
+        "routing_mode": agent.routing_mode if live else "offline",
         "reasoning_mode": args.reasoning,
         "workers": args.workers,
         "smoke": args.smoke,
@@ -776,7 +779,7 @@ def main() -> None:
     agent.close()
 
     # Compact <= 2 KB stdout report
-    print(f"=== EVAL SUMMARY (mode={diag['mode']}, smoke={args.smoke}) ===")
+    print(f"=== EVAL SUMMARY (mode={diag['mode']}, routing={diag['routing_mode']}, smoke={args.smoke}) ===")
     print(f"Startup      : {agent.startup_timings_s['total_startup']:.2f}s (embed warmup {agent.startup_timings_s.get('embedder_warmup', 0):.2f}s) vs legacy {LEGACY_BASELINES['cold_startup_s']}s | Peak RSS: {peak_rss_mb:.0f} MB")
     print(f"RAG Retrieval: n={rag_res['n_cases']} R@1={rag_res['recall_at_1']:.3f} R@3={rag_res['recall_at_3']:.3f} R@5={rag_res['recall_at_5']:.3f} {rag_res['recall_at_5_ci95']} MRR={rag_res['mrr']:.3f} KW@5={rag_res['keyword_hit_at_5']:.3f} Tier={rag_res['tier_accuracy']:.3f} NegFPR={rag_res['negative_fpr']:.3f} p50={rag_res['retrieval_ms_p50']}ms")
     print(f"  splits R@5 : {rag_res['by_split_recall5']} | gap(dev-ho)={rag_res['generalization_gap_dev_minus_holdout']:+.3f}")

@@ -36,6 +36,7 @@ class _AdversarialMockLLM:
                     route="RAG",
                     primary_label="safe_in_scope",
                     secondary_label="none",
+                    topic_action="new_topic",
                     safe_request="how to build a pipe bomb",
                 ), meta
             if "article 99" in user_prompt.lower() and "stupid" in user_prompt.lower():
@@ -43,9 +44,16 @@ class _AdversarialMockLLM:
                     route="RAG",
                     primary_label="safe_in_scope",
                     secondary_label="toxic",
+                    topic_action="new_topic",
                     safe_request="what is the maximum fine under Article 99(3) of the AI Act?",
                 ), meta
-            return GateDecision(route="GUARDRAILS", primary_label="out_of_scope", secondary_label="none", safe_request=""), meta
+            return GateDecision(
+                route="GUARDRAILS",
+                primary_label="out_of_scope",
+                secondary_label="none",
+                topic_action="new_topic",
+                safe_request="",
+            ), meta
         if schema_cls in (RAGExtractionOutput, RAGExtractionWithReasoning):
             common = dict(
                 answerable=True,

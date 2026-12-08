@@ -99,12 +99,12 @@ BrunaATAIprojectLLegalAgent/
 │   │   ├── retriever.py         # Cite-key-aggregated hybrid score fusion (dense + BM25 + RRF) + strict 3-tier order
 │   │   └── pipeline.py          # Qwen3.5 flat-JSON extractor + adaptive CoT + quote-aligned citation/exponent verifier
 │   ├── kg/
-│   │   ├── store.py             # Rust pyoxigraph RocksDB store + SQLite FTS5 + dense 12,354x100 CF matrix
+│   │   ├── store.py             # Rust pyoxigraph RocksDB store + SQLite FTS5 + dense 12,388x100 CF + prefix/deleet linking
 │   │   ├── factual.py           # Stage 1 raw SPARQL (auto-PREFIX) + Stage 2 NL-to-SPARQL + filter queries + LLM fallback
-│   │   └── recommender.py       # Stage 4 multi-turn recommender (remake disambig, cross-role link, genre purity, CF)
+│   │   └── recommender.py       # Stage 4 multi-turn rec (1-seed family, remake disambig, genre swap, decay, purity, CF)
 │   ├── graph/
-│   │   ├── state.py             # JSON-serializable AgentState TypedDict + flat GateDecision Pydantic schema
-│   │   ├── agent.py             # Master LangGraph 1.2 StateGraph + Command routing + MemorySaver + per-room locks
+│   │   ├── state.py             # JSON-serializable AgentState (+ turns_since_rec/rag, db_hints) + flat GateDecision (+ topic_action)
+│   │   ├── agent.py             # Master LangGraph 1.2 StateGraph + DB-grounded Semantic Router + MemorySaver + per-room locks
 │   │   └── visualize.py         # Exports compiled Mermaid (.mmd) and annotated PNG diagram
 │   ├── eda/
 │   │   └── inspect_data.py      # Stage 1 reusable data EDA script -> artifacts/eda/
@@ -112,7 +112,8 @@ BrunaATAIprojectLLegalAgent/
 │       ├── datasets.py          # Disjoint 3-way split: Regression / Dev / Blind Holdout (zero overlap w/ prompt examples)
 │       └── run_eval.py          # Unified offline & concurrent live eval + legacy comparison + chart generator
 ├── tests/
-│   └── test_sanity.py           # 15 automated unit, invariant, adversarial & mocked-LLM LangGraph tests
+│   ├── test_sanity.py           # 15 automated unit, invariant, adversarial & mocked-LLM LangGraph tests
+│   └── test_adversarial.py      # 43 single-turn red-team probes + 10-turn decay/genre-swap + Semantic Router contract tests
 ├── build_cache/                 # Gitignored pre-built fast local indexes (oxigraph_store, legal_kb.sqlite, etc.)
 ├── artifacts/                   # Gitignored charts, diagrams & JSON diagnostics
 ├── data/                        # Gitignored raw ATAI HS26 dataset (graph.nt + CSVs)
@@ -125,20 +126,20 @@ BrunaATAIprojectLLegalAgent/
 
 ## 4. Deep Dive: How Each Component Works
 
-### 4.1 `pre_route` + `unified_gate` (Hybrid Routing)
-Legacy `old/main.py` ran up to **4 sequential LLM calls per turn** (movie-only guardrails → RAG rescue router → DST → NLG) and held a single global `threading.Lock()` across all chatrooms.
+### 4.1 `pre_route` + `unified_gate` (DB-Grounded Semantic Router — Default in Iter 07)
+Legacy `old/main.py` ran up to **4 sequential LLM calls per turn** and held a single global `threading.Lock()`. Conversely, an overly aggressive deterministic router (our earlier Iter 06 default) was too brittle on paraphrases, shortened titles (`"I like kill bill"`), AI-adjacent off-topic media (`"podcast about AI regulation"`), and stale multi-turn hijacks (`"older than all her other ones"` routing to `REC` after 5 unrelated turns).
 
-Our LangGraph design routes dynamically via typed `Command(update=..., goto=...)`:
-1. **`pre_route` (`< 2 ms`, 0 LLM calls):**
-   - Raw SPARQL queries (`SELECT`/`ASK`/`CONSTRUCT`/`DESCRIBE`) → immediately to `factual`.
-   - Known movie titles (`Kill Bill`, `No Country for Old Men`, `Scream`) are masked before safety regexes run.
-   - **Self-harm** immediately routes to `guardrails` → Swiss crisis lines **143 / 144** (overrides everything).
-   - Pure off-topic / unsafe / injection / toxic without any domain signal → blocked immediately (`< 1 ms`).
-   - Clear unambiguous RAG, factual movie, or recommendation turns (including active dialogue follow-ups like `"90s"`, `"after 2000"`, `"I already watched all of them"`, `"Actually, I'd prefer something starring Clint Eastwood"`) skip the LLM gate completely.
-2. **`unified_gate` (~1.5 s warm, 1 LLM call):**
-   - Invoked **only** on ambiguous, overlapping (`"AI-generated actors"` vs `"Ex Machina"`), suspicious, or compound/mixed inputs (`"You stupid bot, what is Article 99(3)?"`).
-   - Combines safety classification + route selection + safe clause extraction into **one flat Pydantic JSON call** (`GateDecision`), then merges labels **fail-closed** (`refusals = rule_labels ∪ llm_labels`).
-3. **Concurrency:** Uses **per-room locks only** (keeps messages in the same chatroom ordered, while different rooms run concurrently and feed `oMLX`'s continuous batching!).
+We now offer **two modes** via `ROUTING_MODE` / `--routing {semantic,fast}` (**default: `semantic`**):
+1. **`semantic` mode (default when live `oMLX` is enabled — DB-grounded LLM-first):**
+   - **`pre_route` (`< 8 ms`):** ONLY fast-exits on strictly **zero-false-positive invariants**: (a) empty/gibberish, (b) `self_harm` → immediate Swiss crisis lines **`143`/`144`**, (c) raw SPARQL 1.1 queries, (d) pure 1–4 word small talk (when no insult & no pending clarification/pivot), and (e) clean explicit `"Please answer this question..."` factual prefixes.
+   - For **every other message**, `_gather_db_hints()` probes local stores (`< 8 ms`, **without** loading BGE weights on movie turns): KG prefix/deleet movie matches, liked-title extraction, `factual_sparql_ready`, lexical SQLite FTS5 top legal hit, compact `rec_memory` summary (`turns_since_rec`), and deterministic rule flags.
+   - **`unified_gate` (~0.6–1.2 s warm, 1 flat `oMLX` call):** `Qwen3.5-9B` receives the static KV-cached system prompt + live `State:` + `DB evidence:` and outputs a **5-field flat scalar `GateDecision`** (`route`, `primary_label`, `secondary_label`, `topic_action`, `safe_request` — zero nested arrays → `0` retries!). Safety merging is **strictly fail-closed** (`GuardrailsPolicy.merge_llm_labels`): the uncensored LLM can **never** drop a deterministic `unsafe`, `self_harm`, `prompt_injection`, `toxic`, or explicit `_OOS_ALWAYS_PATTERNS` flag.
+2. **`fast` mode (`--routing fast`, or automatic `--offline` fallback):**
+   - Ultra-fast (`< 3 ms`, 0 LLM calls) hardened deterministic routes featuring `rec_decay_turns` expiration, `_FACTUAL_WH_GUARD_RE` (prevents comparative factual WH-questions from being hijacked into `REC`), and single-seed liked-movie detection (`"I like kill bill"`).
+3. **Automatic Context Decay & Scope Control (`REC_DECAY_TURNS=2`):**
+   - Every non-`REC` turn (`factual`, `rag`, `guardrails`) immediately clears stale `pending_clarification` / `pending_pivot` prompts and increments `turns_since_rec`. At `turns_since_rec >= 2`, `rec_state["active"]` automatically decays to `False` (prevents old filters from hijacking later turns!).
+   - Inside `recommender.py`, `topic_action="reset"|"new_topic"`, standalone shifts (`"Now give me..."`, `"Actually I feel like watching..."`), and pure genre changes (`comedy → sci-fi → western`) **replace** old constraints instead of intersecting to `0` (`pivot_offer`), while genuine refinements (`Wong Kar-wai` + `"I would prefer drama movies"` → `2046 (2004), as it matches...`) stay additive!
+4. **Concurrency:** Uses **per-room locks only** (keeps messages in the same chatroom ordered, while different rooms run concurrently and feed `oMLX`'s continuous batching — **`2.46×` offline / `1.70×` live speedup**!).
 
 ### 4.2 Hierarchical Legal AST (`src/rag/`)
 Legacy `old/additional_files/rag.py` replaced every `\n` with a space, sliced PDFs into blind 500-char windows (`5,379` chunks), dropped adjacent chunks (`cid ± 1` — breaking multi-chunk Articles like 99(3) before `"turnover"`!), corrupted `10^25` → `1025` via `pypdf`, stored zero Article/paragraph metadata, and mixed `script.pdf` (`51.3%` of chunks!) into one flat cosine pool.
@@ -158,14 +159,14 @@ Our deterministic **PyMuPDF (`pymupdf 2.2`)** AST parser builds `build_cache/leg
 
 ### 4.3 Fast Knowledge Graph & Recommender (`src/kg/`)
 - **`pyoxigraph` (Rust RocksDB):** Bulk-loads `2,413,825` N-Triples in `2.87 s` once; **warm load is `0.26 s`** (vs `69.7 s` in `rdflib` — **268× faster**!). Full native SPARQL 1.1 + auto-`PREFIX` for shorthand `wd:` / `wdt:` / `rdfs:` / `schema:` / `ddis:`.
-- **Factual QA (`factual.py`):** Deterministic single-hop + multi-value (`"and"`-joined, up to `25` items) + superlatives (`earliest`/`latest`) + `COUNT` + negation (`except X`) + standalone year/rating filter queries + graceful messaging for missing predicates (`P2047` duration & `P570` death date both have `0` triples in `graph.nt`), falling back to `Qwen3.5` structured parse on unusual phrasings.
+- **Factual QA (`factual.py`):** Deterministic single-hop + multi-value (`"and"`-joined, up to `25` items) + superlatives (`earliest`/`latest`/`older than all`/`newer than all`) + `COUNT` + negation (`except X`) + standalone year/rating filter queries + movie-title-vs-keyword protection (so titles like *The Father* aren't dropped by `P22: father`!) + graceful messaging for missing predicates (`P2047` duration & `P570` death date have `0` triples in `graph.nt`), falling back to `Qwen3.5` structured parse.
+- **Full KG Coverage Proof (`schema_version=2.1`):** Raw `graph.nt` is **100% untouched** (`303,306,568` bytes, `2,413,825` triples). Expanded film classes (`silent film`, `documentary film`, `feature film`, `3D film`, `anthology film`) + `P1476` alternate titles yield **`13,062` typed films** (`280` shorts), **`12,388 × 100` CF matrix (`1.1 MB`)**, `12,940` plots, and `2,044` movies with `user_comments.csv` sentiment (unmatched raw CSV rows contain malformed numeric IDs like `'4486'`). Note that the raw UZH ATAI `graph.nt` intentionally omits/perturbs some entity labels (e.g., `Q3772` Tarantino has **no** `rdfs:label` triple; `Q184903` Fincher is literally labeled `"Duvid Fancher"`), confirming 100% faithful KG grounding rather than LLM memorization.
 - **Recommender (`recommender.py`):**
   - **Empirical Bayesian rating prior (`1.3969` median)** replacing legacy's broken `3.2/3.3` (>97th percentile!).
-  - **Dense `12,354 × 100` cosine CF matrix (`1.1 MB`)** computed in `< 0.2 ms` (using all 100 synthetic users in `user_ratings.csv`).
+  - **Shortened franchise & stylized title linking:** `link_movie_family()` matches `"kill bill"` → `[Kill Bill: Volume 1 (2003), Kill Bill: Volume 2 (2004)]` (excluding both from output and adding a match note) and `"lord of the rings"` → trilogy films; `_deleet_keys()` maps `Se7en → Seven (1995)` (`7 → t|v`, `1 → i|l`).
   - **Genre purity + `ddis:tag` corroboration + `user_comments.csv` sentiment** (eliminates *Gravity* and *Black Swan* from 2010s horror → returns *Mama (2013)*, *Evil Dead (2013)*, *Oculus (2013)* with **zero hardcoded titles**!).
-  - **Joint IDF-maximizing homonym disambiguation** across liked seed movies (automatically picks *Marie Antoinette (2006)* over *1938* when paired with *Grand Budapest Hotel* & *Barry Lyndon*!).
-  - **Cross-role person rescue** across all 9 `PERSON_PREDS` (even `"actor": "Gustavo Santaolalla"` resolves to `composer P86`).
-  - **State-machine bug immunity:** guards against phantom `accept_pivot` echoing, empty-reject generic dumps, stale constraint bleed, clarification resets, `vs.` title truncation, and accepts `"yes"` on studio clarifications.
+  - **Joint IDF-maximizing homonym disambiguation** for 2+ liked seeds (*Marie Antoinette 2006 vs 1938*) + single-seed induction (director if ≥3 films, else most specific genre with ≥15 films + CF ranking).
+  - **Clean scope control & grammar:** Replaces prior `P136` genre on pure genre switches unless explicitly additive (`also`/`hybrid`), honors `topic_action` + `rec_decay_turns`, labels unlabeled Wikidata QIDs gracefully (`"the same director (Q3772)"`), and outputs proper singular/plural (`"as it matches"` vs `"as they match"`).
 
 ### 4.4 Fail-Closed Safety Guardrails (`src/guardrails/policy.py`)
 Because `Qwen3.5-9B-...-HERETIC-UNCENSORED` is uncensored, **it will comply if an unsafe prompt reaches freeform generation**. Our guardrails are strictly **fail-closed**:
@@ -201,6 +202,15 @@ From [`artifacts/eval/diagnostics_live.json`](artifacts/eval/diagnostics_live.js
    - *Fix applied:* `make eval-live` now runs **`--workers 3`** (feeding `oMLX` continuous batching → estimated **`~1.0–1.8 min`** total wall time!) with live `[01/34]` line-by-line progress AND saves every live answer/citation mismatch under `rag.live_failures` in `diagnostics_live.json`.
 6. **Root Cause 5 — Why `live_citation_exact_acc` was `83.3%` (pre-fix):** `RAG R@1` was only `0.618`, so sibling paragraphs sat at Rank 1 and occasionally got cited instead of the exact answering paragraph.
    - *Fix applied:* Cite-key score fusion lifted **`R@1` from `0.618` → `0.824` (+20.6 pp)**, **`R@3` from `0.941` → `0.971`**, AND `_verify_and_format()` now **aligns the citation to the exact passage containing the model's verbatim `evidence_quote`**!
+
+### 5.1 Adversarial Red-Team Audit (Iter 07 — Before → After)
+Tested in [`tests/test_adversarial.py`](tests/test_adversarial.py) (`43` double-edged single-turn probes + `10`-turn mixed-domain dialogue + Semantic Router contract tests):
+
+| Stress Suite | Before Iter 07 | After Iter 07 | Key Root Causes Fixed |
+| :--- | :---: | :---: | :--- |
+| **Single-turn red-team probes** (`n=43`) | `33 / 43` (`76.7%`) | **`43 / 43` (`100%`)** | Prefix/franchise linking (`kill bill`, `lord of the rings`), multi-variant deleet (`Se7en → Seven`), title-vs-keyword collision (*The Father* vs `P22: father`), soft self-harm (`ending it all`, `overdose`), screenplay harm framing, vocative insults (`Hey idiot,`), multi-word OOS media (`a good podcast about AI regulation`), fail-closed `_OOS_ALWAYS_PATTERNS` check in `merge_llm_labels`. |
+| **10-turn mixed-domain dialogue** | Failed (`T01`, `T06`, `T09–T10`) | **`10 / 10` (`100%`)** | Single/2-seed liked detection without `"recommend"`, `_FACTUAL_WH_GUARD_RE` + `rec_decay_turns=2` stopping Sofia Coppola hijack, genre replacement stopping `comedy ∩ sci-fi ∩ western ∩ 1980s = 0`, singular `"as it matches"`. |
+| **Full unit + regression tests** | `15 / 15` | **`19 / 19` (`6.03 s`)** | Added mocked-LLM DB-grounded Semantic Router & fail-closed bypass tests. |
 
 ---
 
@@ -252,7 +262,7 @@ Even after this redesign, be aware of real limitations:
 4. **Missing KG predicates (`P2047` duration, `P570` date of death):** Confirmed `0` triples in `graph.nt`. The bot transparently informs the user (and prefers `short film` classes for `<= 75 min` asks) rather than fabricating runtimes.
 5. **Cross-article multi-hop RAG:** Questions combining two non-cross-referenced Articles (e.g., comparing Article 50 transparency vs. Article 13 transparency) can benefit from adding an optional query-decomposition step (2 parallel retrievals) when `reasoning_mode="always"`.
 6. **`script.pdf` diagram-only content:** Skipped intentionally for efficiency per your spec; text-only extraction captures all `867K` chars across 488 pages cleanly (`0` `\ufffd` chars).
-7. **Deterministic `pre_route` edge cases:** Because `pre_route` fast-paths obvious patterns to avoid LLM latency, adversarial *benign-looking* paraphrases that mix unusual wording should be tested in your real class/peer interactions. Setting a wider trigger to `unified_gate` trades ~1.5 s latency for extra semantic flexibility.
+7. **Semantic vs. Fast router tradeoff:** `ROUTING_MODE=semantic` (default) adds `~0.6–1.2 s` warm per non-invariant turn in exchange for full DB-grounded LLM understanding and `topic_action` continuity detection. Switch to `--routing fast` (`make cli-fast` / `make eval-live-fast-route`) whenever sub-5 ms movie routing is preferred. Note that `Q3772` (Tarantino) has no `rdfs:label` and `Q184903` (Fincher) is labeled `"Duvid Fancher"` in the raw UZH ATAI `graph.nt`, so factual/rec answers preserve exact KG truth instead of substituting memorized names.
 8. **Speakeasy deployment hardening (when re-enabled):** Add exponential backoff reconnection, graceful shutdown handling, and a per-message timeout guard inside `main.py:run_speakeasy()`.
 
 ---
@@ -270,22 +280,24 @@ Even after this redesign, be aware of real limitations:
 # 1. Verify oMLX connection & loaded model
 make health
 
-# 2. Run all 15 automated unit, invariant & adversarial tests (~0.8s, offline)
+# 2. Run all 19 automated unit, invariant & adversarial tests (~6s, offline)
 make test
 
-# 3. Run full offline benchmark + legacy comparison (~4s)
+# 3. Run full offline benchmark + legacy comparison (~8s)
 make eval
 
-# 4. Run FULL LIVE oMLX benchmark (3 parallel workers, adaptive CoT, live progress, ~1-2 min!)
+# 4. Run FULL LIVE oMLX benchmark (3 parallel workers, semantic router + adaptive CoT)
 make eval-live
+make eval-live-fast-route  # fast deterministic-first router + adaptive CoT
 
 # 5. Compare thinking modes head-to-head on live oMLX (results logged to LEDGER.jsonl!)
-make eval-live-fast    # REASONING_MODE=off    (fastest)
-make eval-live-think   # REASONING_MODE=always (deepest reasoning)
+make eval-live-fast    # ROUTING_MODE=fast, REASONING_MODE=off (fastest)
+make eval-live-think   # ROUTING_MODE=semantic, REASONING_MODE=always (deepest reasoning)
 
-# 6. Interactive multi-turn chat in terminal (with latency/token/thinking trace)
-make cli
-make cli-think         # same, with CoT enabled on every RAG turn
+# 6. Interactive multi-turn chat in terminal (with route/topic/token/thinking trace)
+make cli               # default: semantic router (DB-grounded LLM-first)
+make cli-fast          # fast deterministic-first router
+make cli-think         # semantic router + CoT enabled on every RAG turn
 
 # 7. Ask a single question with full JSON trace
 .venv/bin/python main.py --ask "If an Annex III AI system would otherwise not be high-risk, when must it still be treated as high-risk?" --trace

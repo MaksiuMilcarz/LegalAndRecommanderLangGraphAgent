@@ -300,7 +300,9 @@ class FactualQAEngine:
             if not c or k in STOP_MENTIONS or k in seen:
                 return
             if check_kw and norm_text(c) in self.kw_words:
-                return
+                # Never drop article-prefixed or capitalized known movie titles (e.g. "The Father", "Mother")
+                if not (re.match(r"^(?:the|a|an)\s+", c, re.I) or (c[:1].isupper() and norm_text(c) in self.kg.movie_labels)):
+                    return
             seen.add(k)
             out.append((c, quoted))
 

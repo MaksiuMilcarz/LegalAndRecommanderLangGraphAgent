@@ -63,35 +63,35 @@ def render_execution_diagram(out_png: Path) -> None:
     # Title banner
     ax.text(
         0.5, 0.962,
-        "ATAI HS26 — LangGraph 1.2 Hybrid Multi-Agent Execution Flow",
+        "ATAI HS26 — LangGraph 1.2 DB-Grounded Semantic Router Flow",
         ha="center", va="center", fontsize=15, fontweight="bold", color="#0f172a",
     )
     ax.text(
         0.5, 0.932,
-        "StateGraph + Command Dynamic Routing  |  MemorySaver Checkpointing (per room_id)  |  Lock-Free oMLX Continuous Batching (Qwen3.5-9B-4Bit)",
+        "ROUTING_MODE=semantic (default) | fast   •   MemorySaver + Context Decay (rec_decay_turns=2)   •   oMLX Qwen3.5-9B-4Bit",
         ha="center", va="center", fontsize=8.8, color="#475569",
     )
 
     # Row 1: START -> pre_route -> unified_gate
     _box(ax, 0.03, 0.805, 0.13, 0.085, "START", "user_message\n+ room_id", "#e2e8f0", "#475569")
     _box(
-        ax, 0.23, 0.785, 0.28, 0.115,
-        "pre_route  (Deterministic, <2 ms)",
-        "• Raw SPARQL detect    • Movie title masking\n• Self-harm 143/144    • Hard safety/injection rules\n• Domain & active-dialogue fast paths (0 LLM calls)",
+        ax, 0.22, 0.778, 0.29, 0.125,
+        "pre_route  (Invariants + DB Probe, <8 ms)",
+        "Zero-FP exits: SPARQL • self_harm 143/144\n• gibberish • short small_talk • explicit prefix\nGathers DB hints: KG prefix/deleet + FTS5 RAG\n(fast/offline mode keeps hardened regex exits)",
         "#dcfce7", "#15803d",
     )
     _box(
-        ax, 0.62, 0.785, 0.32, 0.115,
-        "unified_gate  (oMLX LLM, ~1.5 s warm)",
-        "Called ONLY for ambiguous / mixed / suspicious inputs\n• Flat Pydantic GateDecision (no nested array stalls)\n• Fail-closed union merge w/ rule labels\n• Static cached system prompt prefix",
+        ax, 0.61, 0.778, 0.34, 0.125,
+        "unified_gate  (Semantic Router, ~0.6–1.2 s)",
+        "Default for ALL non-invariant turns (semantic mode)\n• Sees session memory + turns_since_rec + DB hints\n• Flat GateDecision (+ topic_action: continue|new|reset)\n• Fail-closed merge w/ rule labels (cannot drop flags!)",
         "#ede9fe", "#6d28d9",
     )
 
     # Checkpointer box (top left)
     _box(
-        ax, 0.025, 0.655, 0.14, 0.095,
+        ax, 0.025, 0.648, 0.145, 0.105,
         "MemorySaver",
-        "Per room_id:\nrec_state, last_route,\nlast_rag_q, turn_count",
+        "Per room_id:\nrec_state, last_route,\nlast_rag_q, turn_count,\nturns_since_rec / rag",
         "#fef9c3", "#a16207", dashed=True,
     )
 
@@ -106,15 +106,15 @@ def render_execution_diagram(out_png: Path) -> None:
     # 2. factual
     _box(
         ax, 0.25, 0.43, 0.19, 0.145,
-        "factual  (p50 1.4 ms)",
+        "factual  (p50 0.6 ms)",
         "Stage 1 & 2 SPARQL 1.1\n• Auto-PREFIX shorthand\n• Filter & superlative Qs\n• Qwen3.5 parse fallback\n• Rust pyoxigraph store",
         "#ccfbf1", "#0f766e",
     )
     # 3. recommender
     _box(
         ax, 0.47, 0.43, 0.20, 0.145,
-        "recommender  (p50 3.9 ms)",
-        "Stage 4 Multi-Turn Rec\n• Joint remake disambig.\n• Cross-role person link\n• Genre purity + tag cues\n• Dense 12,354×100 CF",
+        "recommender  (p50 6.7 ms)",
+        "Stage 4 Multi-Turn Rec\n• 1-seed family & deleet\n• Genre swap (no stack!)\n• topic_action + decay\n• Dense 12,388×100 CF",
         "#d1fae5", "#047857",
     )
 
@@ -133,8 +133,8 @@ def render_execution_diagram(out_png: Path) -> None:
     _box(ax, 0.72, 0.224, 0.235, 0.078, "Qwen3.5 Extractor + Verifier", "Adaptive CoT (off | auto | always)\nFlat JSON • Quote-aligned cite check\nPreserves 10^25, EUR, % verbatim", "#ede9fe", "#6d28d9", lw=1.5)
 
     # Local offline stores row (tucked cleanly under specialist nodes, zero crossing arrows!)
-    _box(ax, 0.25, 0.275, 0.19, 0.088, "pyoxigraph Store", "2.41M N-Triples (RocksDB)\nWarm load: 0.26 s", "#f1f5f9", "#64748b", lw=1.2, dashed=True)
-    _box(ax, 0.47, 0.275, 0.20, 0.088, "Movie KB + CF + FTS5", "13,028 films • prior=1.397\nPlots + comments + 1.1 MB CF", "#f1f5f9", "#64748b", lw=1.2, dashed=True)
+    _box(ax, 0.25, 0.275, 0.19, 0.088, "pyoxigraph Store", "2.41M N-Triples (RocksDB)\nWarm load: 0.34 s", "#f1f5f9", "#64748b", lw=1.2, dashed=True)
+    _box(ax, 0.47, 0.275, 0.20, 0.088, "Movie KB + CF + FTS5", "13,062 films • prior=1.397\nP1476 alt titles + 1.1 MB CF", "#f1f5f9", "#64748b", lw=1.2, dashed=True)
     _box(ax, 0.03, 0.275, 0.19, 0.088, "Template Refusal Bank", "Zero LLM calls on refusal\nCrisis lines • Dual-domain text", "#fff1f2", "#be123c", lw=1.1, dashed=True)
     ax.text(0.8375, 0.208, "Backed by legal_kb.sqlite (9.4 MB) + fp16 emb (1.48 MB, 2,175 leaves)", ha="center", va="center", fontsize=6.1, color="#1e40af", style="italic", zorder=5)
 
@@ -148,23 +148,23 @@ def render_execution_diagram(out_png: Path) -> None:
     _box(ax, 0.77, 0.08, 0.14, 0.085, "END", "AgentResponse\n+ full trace", "#e2e8f0", "#475569")
 
     # Arrows: Top
-    _arrow(ax, (0.16, 0.847), (0.23, 0.847), color="#334155")
-    _arrow(ax, (0.51, 0.842), (0.62, 0.842), label="ambiguous /\nmixed / suspicious", color="#6d28d9", ly_off=0.028)
+    _arrow(ax, (0.16, 0.847), (0.22, 0.847), color="#334155")
+    _arrow(ax, (0.51, 0.842), (0.61, 0.842), label="default (semantic)\n+ DB hints", color="#6d28d9", ly_off=0.030)
 
     # MemorySaver link
-    _arrow(ax, (0.105, 0.75), (0.26, 0.785), color="#a16207", ls=":", label="load/save", ly_off=-0.016, fs=6.1)
+    _arrow(ax, (0.105, 0.753), (0.25, 0.778), color="#a16207", ls=":", label="load/decay", ly_off=-0.017, fs=6.1)
 
-    # Fast deterministic routes from pre_route
-    _arrow(ax, (0.28, 0.785), (0.145, 0.575), label="self_harm / block /\nsmall_talk", color="#b91c1c", rad=0.05, lx_off=0.032, ly_off=-0.015)
-    _arrow(ax, (0.34, 0.785), (0.345, 0.575), label="SPARQL / clear\nfactual", color="#0f766e")
-    _arrow(ax, (0.41, 0.785), (0.55, 0.575), label="clear rec /\nfollow-up", color="#047857", rad=-0.05)
-    _arrow(ax, (0.47, 0.785), (0.76, 0.69), label="clear legal/RAG\n(skip gate LLM!)", color="#1d4ed8", rad=-0.08, ly_off=0.015)
+    # Invariant + fast-mode deterministic routes from pre_route
+    _arrow(ax, (0.27, 0.778), (0.145, 0.575), label="self_harm / gib /\nshort small_talk", color="#b91c1c", rad=0.05, lx_off=0.030, ly_off=-0.015)
+    _arrow(ax, (0.34, 0.778), (0.345, 0.575), label="SPARQL / prefix\n(fast: factual)", color="#0f766e")
+    _arrow(ax, (0.41, 0.778), (0.55, 0.575), label="fast mode:\nclear rec", color="#047857", rad=-0.05, ls=":")
+    _arrow(ax, (0.47, 0.778), (0.76, 0.69), label="fast mode:\nclear RAG", color="#1d4ed8", rad=-0.08, ls=":", ly_off=0.015)
 
-    # LLM routes from unified_gate
-    _arrow(ax, (0.66, 0.785), (0.20, 0.575), color="#6d28d9", ls="--", rad=0.14)
-    _arrow(ax, (0.71, 0.785), (0.40, 0.575), color="#6d28d9", ls="--", rad=0.06)
-    _arrow(ax, (0.76, 0.785), (0.61, 0.575), color="#6d28d9", ls="--", rad=0.02)
-    _arrow(ax, (0.835, 0.785), (0.835, 0.69), label="RAG / mixed", color="#6d28d9", ls="--", lx_off=0.045)
+    # Semantic Router primary routes from unified_gate
+    _arrow(ax, (0.66, 0.778), (0.20, 0.575), color="#6d28d9", ls="-", rad=0.14)
+    _arrow(ax, (0.71, 0.778), (0.40, 0.575), color="#6d28d9", ls="-", rad=0.06)
+    _arrow(ax, (0.76, 0.778), (0.61, 0.575), label="topic_action", color="#6d28d9", ls="-", rad=0.02, lx_off=-0.038, ly_off=-0.032)
+    _arrow(ax, (0.835, 0.778), (0.835, 0.69), label="RAG / mixed", color="#6d28d9", ls="-", lx_off=0.048)
 
     # Inside RAG cascade
     _arrow(ax, (0.837, 0.568), (0.837, 0.524), label="if absent", color="#1d4ed8", lx_off=0.042, fs=6.0)

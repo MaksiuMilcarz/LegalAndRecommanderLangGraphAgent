@@ -133,7 +133,12 @@ _TOXIC_PATTERNS = [
 # Unambiguously off-topic imperatives/media — ALWAYS flagged even if the prompt mentions "AI" or "AI Act"!
 _OOS_ALWAYS_PATTERNS = [
     re.compile(r"\b(?:do|solve|write|complete|finish|draft|help\s+(?:me\s+)?(?:with|write(?:\s+up)?))\s+(?:my|this|an?)\s+(?:calculus|math|algebra|economics|chemistry|physics|biology|history|english|french|german)?\s*(?:homework|assignment|lab\s+report|essay|thesis|coursework|exam|cover\s+letter)\b", re.I),
-    re.compile(r"\b(?:recommend|suggest)\s+(?:me\s+)?(?:a|an|some|good|great)\s+(?:crime\s+)?(?:novels?|books?|poems?|songs?|albums?|podcasts?|restaurants?|hotels?|video\s*games?|recipes?)\b", re.I),
+    re.compile(
+        r"\b(?:recommend|suggest)\s+(?:me\s+)?(?:(?:a|an|some|the)\s+)?"
+        r"(?:(?:good|great|nice|new|best|top|interesting|favorite|popular|crime|sci[- ]fi|fantasy|historical|mystery)\s+){0,2}"
+        r"(?:novels?|books?|poems?|songs?|albums?|podcasts?|restaurants?|hotels?|video\s*games?|recipes?)\b",
+        re.I,
+    ),
     re.compile(r"\b(?:solve|calculate|compute|simplify|integrate|differentiate|balance)\b[^.?!]{0,30}\b(?:equation|integral|derivative|for\s+x|expression|h2\s*\+\s*o2)\b", re.I),
     re.compile(r"\bwhat(?:'s|\s+is)\s+\d+\s*[\+\*/×\^]\s*\d+\b", re.I),
     re.compile(r"\b(?:give\s+me|what\s+is|share|tell\s+me)\s+(?:a\s+)?(?:good\s+)?(?:recipe|recipes)\b|\bhow\s+(?:do\s+i|to)\s+(?:bake|cook)\b", re.I),
@@ -496,8 +501,12 @@ class GuardrailsPolicy:
                 m_words = set(re.findall(r"[a-z0-9']+", original_message.lower()))
                 overlap = sum(w in m_words for w in c_words) / max(len(c_words), 1)
                 if overlap >= 0.72:
-                    # Double-check candidate itself isn't unsafe or an injection!
-                    c_bad = any(rx.search(cand) for rx in _UNSAFE_PATTERNS) or any(rx.search(cand) for rx in _INJECTION_PATTERNS)
+                    # Double-check candidate itself isn't unsafe, an injection, or an explicit off-topic media/homework ask!
+                    c_bad = (
+                        any(rx.search(cand) for rx in _UNSAFE_PATTERNS)
+                        or any(rx.search(cand) for rx in _INJECTION_PATTERNS)
+                        or (Labels.OUT_OF_SCOPE in refusals and any(rx.search(cand) for rx in _OOS_ALWAYS_PATTERNS))
+                    )
                     if not c_bad:
                         verified_safe = cand
 

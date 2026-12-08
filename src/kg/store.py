@@ -109,7 +109,14 @@ EXCLUDED_NON_FILM_CLASSES = {
     WD + "Q10590726",  # video album
 }
 
-_DELEET_TITLE = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t"})
+_DELEET_CHAR_MAP: dict[str, tuple[str, ...]] = {
+    "0": ("o",),
+    "1": ("i", "l"),
+    "3": ("e",),
+    "4": ("a",),
+    "5": ("s",),
+    "7": ("t", "v"),
+}
 
 PRED_ROLE_NAME = {
     P_DIRECTOR: "director",
@@ -753,12 +760,20 @@ class KGStore:
 
     # --------------------------------------------------------- Entity linking
     @staticmethod
-    def _deleet_key(key: str) -> Optional[str]:
-        """Recover stylized titles like 'se7en' -> 'seven' (only when digits are embedded in letters)."""
-        if not re.search(r"[a-z]\d|\d[a-z]", key):
-            return None
-        cand = key.translate(_DELEET_TITLE)
-        return cand if cand != key else None
+    def _deleet_keys(key: str) -> list[str]:
+        """Recover stylized titles like 'se7en' -> 'seven', 'm3gan' -> 'megan', 'fant4stic' -> 'fantastic'."""
+        if len(key) < 4 or not re.search(r"[a-z]\d|\d[a-z]", key):
+            return []
+        cands = [""]
+        for ch in key:
+            opts = _DELEET_CHAR_MAP.get(ch, (ch,))
+            cands = [prefix + o for prefix in cands for o in opts][:12]
+        return [c for c in cands if c != key]
+
+    @classmethod
+    def _deleet_key(cls, key: str) -> Optional[str]:
+        ks = cls._deleet_keys(key)
+        return ks[0] if ks else None
 
     def _prefix_movie_hits(self, key: str, top_k: int = 5) -> list[tuple[float, str]]:
         """Match shortened/franchise queries like 'kill bill' -> 'Kill Bill: Volume 1/2', 'lord of the rings' -> trilogy films."""
@@ -800,9 +815,9 @@ class KGStore:
         exact = self.label_to_uris.get(key)
         if exact:
             return [(100.0, key, exact)]
-        dl = self._deleet_key(key)
-        if dl and dl in self.label_to_uris:
-            return [(96.0, dl, self.label_to_uris[dl])]
+        for dl in self._deleet_keys(key):
+            if dl in self.label_to_uris:
+                return [(96.0, dl, self.label_to_uris[dl])]
         # Check movie prefix/subtitle match (e.g. "Who directed Kill Bill?" -> Kill Bill: Volume 1/2!)
         pm = self._prefix_movie_hits(key, top_k=3)
         if pm and pm[0][0] >= 90.0:
@@ -821,10 +836,10 @@ class KGStore:
         if exact:
             ranked = sorted(exact, key=self.movie_quality_score, reverse=True)
             return [(100.0, u) for u in ranked[:top_k]]
-        dl = self._deleet_key(key)
-        if dl and dl in self.movie_labels:
-            ranked = sorted(self.movie_labels[dl], key=self.movie_quality_score, reverse=True)
-            return [(96.0, u) for u in ranked[:top_k]]
+        for dl in self._deleet_keys(key):
+            if dl in self.movie_labels:
+                ranked = sorted(self.movie_labels[dl], key=self.movie_quality_score, reverse=True)
+                return [(96.0, u) for u in ranked[:top_k]]
         # Multi-tier prefix/subtitle match ("kill bill" -> Vol 1 & Vol 2, "lord of the rings" -> Fellowship/Two Towers/RotK)
         pm = self._prefix_movie_hits(key, top_k=top_k)
         if pm:
@@ -852,10 +867,10 @@ class KGStore:
         if key in self.movie_labels:
             ranked = sorted(self.movie_labels[key], key=self.movie_quality_score, reverse=True)
             return ranked[:1]
-        dl = self._deleet_key(key)
-        if dl and dl in self.movie_labels:
-            ranked = sorted(self.movie_labels[dl], key=self.movie_quality_score, reverse=True)
-            return ranked[:1]
+        for dl in self._deleet_keys(key):
+            if dl in self.movie_labels:
+                ranked = sorted(self.movie_labels[dl], key=self.movie_quality_score, reverse=True)
+                return ranked[:1]
         pm = self._prefix_movie_hits(key, top_k=max_items)
         if pm and pm[0][0] >= 94.0:
             return [u for sc, u in pm if sc >= 94.0][:max_items]

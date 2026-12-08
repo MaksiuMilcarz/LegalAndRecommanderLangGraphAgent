@@ -72,6 +72,21 @@ GENRE_SYNONYMS: dict[str, str] = {
     "musical": "musical film", "war": "war film", "family": "family film",
     "kids": "children's film", "biopic": "biographical film",
     "documentary": "documentary film", "noir": "film noir", "film noir": "film noir",
+    "heist": "heist film", "heists": "heist film",
+    "slasher": "slasher film", "slashers": "slasher film",
+    "superhero": "superhero film", "spy": "spy film",
+    "gangster": "gangster film", "historical": "historical film",
+    "sports": "sports film",
+}
+
+_GENRE_FALLBACK: dict[str, str] = {
+    "heist film": "crime film",
+    "slasher film": "horror film",
+    "gangster film": "crime film",
+    "spy film": "thriller film",
+    "superhero film": "action film",
+    "historical film": "drama film",
+    "sports film": "drama film",
 }
 
 # Genre corroborating tags/keywords (used as soft purity boost, NOT hard filter)
@@ -136,10 +151,34 @@ _YES_RE = re.compile(r"^\s*(?:yes|yeah|yep|sure|okay|ok|sounds\s+good|that\s+is\
 _NO_RE = re.compile(r"^\s*(?:no|nope|nah|not\s+really|i\s+don't\s+like|never\s+mind)\b", re.I)
 _WHY_RE = re.compile(r"\b(?:why\s+did\s+you\s+(?:recommend|suggest)|why\s+(?:those|these)|what\s+do\s+they\s+have\s+in\s+common)\b", re.I)
 _EXPLICIT_RESET_RE = re.compile(r"\b(?:forget|start\s+over|new\s+search|never\s*mind|reset|completely\s+different)\b", re.I)
-_STANDALONE_OPEN_RE = re.compile(
-    r"^\s*(?:recommend|suggest)\s+(?:me\s+)?|^\s*(?:given\s+that\s+i\s+like|i(?:'m|\s+am)\s+a\s+fan\s+of|i\s+(?:watched|enjoyed|really\s+enjoyed|loved|like)\b.+\b(?:recommend|suggest|watch|similar))",
+_ADDITIVE_RE = re.compile(
+    r"\b(?:also|too|as\s+well|plus|combined\s+with|mixed\s+with|hybrid|mashup|instead\s+from|only)\b",
     re.I,
 )
+_STANDALONE_OPEN_RE = re.compile(
+    r"^\s*(?:(?:now|next)\s+)?(?:please\s+)?(?:recommend|suggest|give\s+me|find\s+me|show\s+me)\s+(?!more\b|another\b|other\b)(?:me\s+)?|"
+    r"^\s*(?:actually[,\s]+|now[,\s]+)?i\s+(?:feel\s+like\s+watching|want\s+to\s+watch|would\s+like\s+to\s+watch|'d\s+like\s+to\s+watch)\b|"
+    r"^\s*(?:actually[,\s]+|now[,\s]+)?i(?:'m|\s+am)\s+in\s+the\s+mood\s+for\b|"
+    r"^\s*(?:given\s+that\s+i\s+like|i(?:'m|\s+am)\s+a\s+fan\s+of|i\s+(?:watched|enjoyed|really\s+enjoyed|loved|like)\b.+\b(?:recommend|suggest|watch|similar))",
+    re.I,
+)
+_FACTUAL_WH_GUARD_RE = re.compile(
+    r"^\s*(?:(?:can|could)\s+you\s+(?:tell\s+me\s+)?)?(?:who|whose|when|where|how\s+many|how\s+long|"
+    r"in\s+what\s+year\b|"
+    r"what\s+(?:is|are|was|were|year|award|awards|country|countries|genre|genres|language|rating|imdb)\b|"
+    r"which\s+(?:movie|movies|film|films|director|actor|composer|writer|award|awards|country|studio)\b.*\b"
+    r"(?:made\s+by|directed|composed|wrote|written|scored|starring|won|received|released|earliest|latest|oldest|newest|older\s+than|newer\s+than|first|last)\b|"
+    r"(?:did|was|were)\s+\S.*\b(?:direct\w*|releas\w*|nominat\w*|born|film\w*|compos\w*|win|won|star\w*|write|wrote)\b)",
+    re.I,
+)
+_NON_TITLE_STOPWORDS = {
+    "it", "them", "him", "this", "that", "these", "those", "both", "all", "more",
+    "something", "anything", "everything", "nothing", "either", "neither", "you",
+    "movies", "movie", "films", "film", "cinema", "music", "books", "book",
+    "podcasts", "podcast", "songs", "song", "shows", "show", "tv", "series",
+    "watching", "reading", "listening", "history", "chemistry", "physics", "math",
+    "cooking", "weather", "sports", "news", "games", "game", "yes", "no", "ok",
+}
 
 # Deterministic explicit person-role cue extractor (fixes "scored by X" -> composer P86!)
 _ROLE_CUE_PATTERNS: list[tuple[str, re.Pattern]] = [
@@ -260,6 +299,11 @@ def _format_movie(kg: KGStore, uri: str) -> str:
 
 def _human_constraint(c: dict) -> str:
     pred, lbl = c["pred"], c["label"]
+    # Graceful text when graph.nt lacks an rdfs:label for a Wikidata entity (e.g. Q3772)
+    is_raw_qid = bool(re.fullmatch(r"Q\d+", str(lbl).strip()))
+    if is_raw_qid:
+        role = PRED_ROLE_NAME.get(pred, "creator")
+        return f"the same {role} ({lbl})"
     if pred == P_DIRECTOR:
         return f"directed by {lbl}"
     if pred == P_ACTOR:
@@ -321,12 +365,45 @@ class MovieRecommender:
         self.llm = llm
         self.top_k = top_k
 
+    # ------------------------------------------------- State summary helper
+    @staticmethod
+    def summarize_state(state: Optional[dict[str, Any]], turns_since_rec: int = 0) -> str:
+        """Compact one-line summary of recommender memory for the Semantic Router."""
+        if not state or not state.get("active"):
+            return "none"
+        parts: list[str] = []
+        for c in (state.get("constraints") or {}).values():
+            parts.append(c.get("desc") or c.get("label") or "")
+        yp = _year_phrase(state.get("year_min"), state.get("year_max"))
+        if yp:
+            parts.append(yp)
+        if state.get("theme_query"):
+            parts.append(f"theme={state['theme_query']!r}")
+        n_liked = len(state.get("liked_uris") or ())
+        if n_liked and not parts:
+            parts.append(f"{n_liked} liked seed(s)")
+        status = "dormant" if turns_since_rec >= 2 else "active"
+        extra: list[str] = []
+        if state.get("pending_clarification"):
+            extra.append(f"pending_clarify={state['pending_clarification'].get('kind', 'open')}")
+        if state.get("pending_pivot"):
+            extra.append(f"pending_pivot={state['pending_pivot'].get('desc', 'yes')}")
+        n_last = len(state.get("last_recommended") or ())
+        if n_last:
+            extra.append(f"last_recs={n_last}")
+        desc = ", ".join(p for p in parts if p) or "empty"
+        tail = f" [{', '.join(extra)}]" if extra else ""
+        return f"{status} (turns_since_rec={turns_since_rec}): {desc}{tail}"
+
     # ------------------------------------------------- Deterministic parsing
     def has_dialogue_evidence(self, state: dict[str, Any], message: str) -> bool:
         if not state or not state.get("active"):
             return False
         m = (message or "").strip()
         if not m:
+            return False
+        # Never hijack standalone factual WH-questions (e.g. "Which movie made by Sofia Coppola is older than all her other ones?")
+        if _FACTUAL_WH_GUARD_RE.match(m) and not _WHY_RE.search(m):
             return False
         if (
             _DECADE4_RE.search(m) or _DECADE2_RE.search(m) or _AFTER_RE.search(m)
@@ -506,22 +583,60 @@ class MovieRecommender:
                 hints["intent"] = "reset" if state.get("active") else "recommend"
                 return hints, True
 
-        # Deterministic liked-movie list extraction: "I liked/enjoyed/watched A, B, and C..."
+        # Deterministic liked-movie extraction: 1+ verified movie titles/franchises
         liked_titles = self._extract_liked_titles_fast(msg)
         if len(liked_titles) >= 2:
-            hints["intent"] = "reset" if (state.get("active") and not re.search(r"\b(?:also|too|as\s+well)\b", low)) else "recommend"
+            hints["intent"] = "reset" if (state.get("active") and not _ADDITIVE_RE.search(low)) else "recommend"
+            hints["liked"] = liked_titles
+            return hints, True
+        if (
+            len(liked_titles) == 1
+            and "genre" not in hints
+            and not any(k in hints for k in ("director", "composer", "costume", "writer", "actor", "studio"))
+            and not re.search(r"\b(?:but|except|without|no\s+|not\s+|instead|theme|about|why|who|when|where)\b", low)
+        ):
+            hints["intent"] = "reset" if (state.get("active") and not _ADDITIVE_RE.search(low)) else "recommend"
             hints["liked"] = liked_titles
             return hints, True
 
         return hints, False
 
+    def _is_non_title_phrase(self, raw_span: str, multi_mode: bool = False) -> bool:
+        s = raw_span.strip(" '\"“”‘’.,?!")
+        nk = norm_text(s)
+        if not nk or len(nk) < 2:
+            return True
+        if nk in _NON_TITLE_STOPWORDS:
+            return True
+        if nk == "her" and not multi_mode and s != "Her":
+            return True
+        if re.match(r"^(?:to|watching|reading|listening|a\s+good|some|any|more|other|another)\b", nk):
+            return True
+        # Reject pure genre or era phrases like "horror movies", "90s movies actually", "drama"
+        stripped_mf = re.sub(r"\s+(?:movies?|films?|ones?|stuff|flicks?)(?:\s+actually|\s+please)?$", "", nk).strip()
+        if nk in GENRE_SYNONYMS or stripped_mf in GENRE_SYNONYMS:
+            return True
+        if re.match(r"^(?:(?:19|20)?\d0s|newer|older|recent|modern|classic|classics|short|long|good|great|scary|funny|dark|sad|cozy|old|new)\b", stripped_mf):
+            if re.search(r"\b(?:movies?|films?|ones?)\b", nk) or len(stripped_mf.split()) <= 2:
+                return True
+        if re.search(r"\b(?:directed|scored|composed|written|starring|costumed|produced)\s+by\b", nk):
+            return True
+        if re.search(r"\b(?:podcasts?|books?|novels?|songs?|albums?|restaurants?|recipes?|essays?|reports?)\b", nk):
+            return True
+        return False
+
     def _extract_liked_titles_fast(self, msg: str) -> list[str]:
-        """Extract 2+ verified movie titles from taste-induction prompts in <1 ms."""
+        """Extract 1+ verified movie titles/franchises from taste-induction prompts in <2 ms."""
+        if _FACTUAL_WH_GUARD_RE.match(msg):
+            return []
         m = re.search(
-            r"(?:i\s+(?:really\s+)?(?:like|liked|love|loved|enjoy|enjoyed|watched)|"
+            r"(?:i\s+(?:really\s+)?(?:like|liked|love|loved|enjoy|enjoyed|watched|adore|adored)|"
             r"given\s+that\s+i\s+(?:like|liked|enjoyed|loved)|"
-            r"fan\s+of)\s+(.+?)(?:(?<!\bvs)(?<!\bdr)(?<!\bmr)(?<!\bmrs)(?<!\bms)(?<!\bst)[.?!](?:\s|$)|"
-            r",\s*(?:can|could|what|would|please|suggest|recommend)\b|"
+            r"fan\s+of|"
+            r"(?:movies?|films?)\s+(?:like|similar\s+to)|"
+            r"similar\s+to)\s+(.+?)(?:(?<!\bvs)(?<!\bdr)(?<!\bmr)(?<!\bmrs)(?<!\bms)(?<!\bst)[.?!](?:\s|$)|"
+            r",\s*(?:can|could|what|would|please|suggest|recommend|give|any|who|when|where)\b|"
+            r"\s+(?:from\s+the\s+\d{2,4}s|after\s+\d{4}|before\s+\d{4})\b|"
             r"\s+and\s+i\s+(?:really\s+)?(?:liked|loved|enjoyed)\s+them\b|$)",
             msg,
             re.I,
@@ -529,15 +644,40 @@ class MovieRecommender:
         if not m:
             return []
         chunk = m.group(1).strip(" .,?!")
-        # Don't mistake "movies directed by X" for a title list
-        if re.match(r"^(?:movies?|films?)\s+(?:directed|scored|composed|written|starring|costumed|produced|from)\b", chunk, re.I):
+        # Don't mistake "movies directed by X" or "the movie X" leading filler
+        if re.match(r"^(?:movies?|films?)\s+(?:directed|scored|composed|written|starring|costumed|produced|from|about|with)\b", chunk, re.I):
             return []
+        chunk = re.sub(r"^(?:the\s+(?:movies?|films?)\s+)", "", chunk, flags=re.I).strip()
+        chunk = re.sub(r"\s+(?:please|thanks|thank\s+you|actually|movies?|films?)$", "", chunk, flags=re.I).strip()
+        if not chunk:
+            return []
+
+        # Protect exact/prefix single title containing "and" (e.g. "Pride and Prejudice", "Fast and Furious")
+        if not self._is_non_title_phrase(chunk, multi_mode=False):
+            single_exact = self.kg.link_movie(chunk, top_k=1, min_score=94.0)
+            if single_exact and single_exact[0][0] >= 94.0 and "," not in chunk:
+                return [chunk]
+
         # Split carefully while protecting internal titles containing commas like "Like Father, Like Son"
         raw_parts = re.split(r",\s+and\s+|\s+and\s+|,\s*", chunk)
         raw_parts = [p.strip(" '\"“”‘’") for p in raw_parts if p.strip(" '\"“”‘’")]
-        if len(raw_parts) < 2:
+        if not raw_parts:
             return []
-        # Greedily re-merge adjacent comma-split parts if their combined string is an exact KG movie title!
+
+        # Single movie/franchise seed (e.g. "I like kill bill", "I like Lord of the Rings", "I like Se7en")
+        if len(raw_parts) == 1:
+            t = raw_parts[0]
+            if self._is_non_title_phrase(t, multi_mode=False):
+                return []
+            if len(norm_text(t)) < 3 and t != "Up":
+                return []
+            # If the mention clearly matches a person (e.g. "I like Christopher Nolan") and NOT an exact movie, skip
+            if self.kg.link_person_with_roles(t, min_score=94.0) and norm_text(t) not in self.kg.movie_labels:
+                return []
+            hits = self.kg.link_movie(t, top_k=1, min_score=88.0)
+            return [t] if hits else []
+
+        # Greedily re-merge adjacent comma/and-split parts if their combined string is an exact KG movie title!
         merged: list[str] = []
         i = 0
         while i < len(raw_parts):
@@ -556,10 +696,12 @@ class MovieRecommender:
             i += 1
         verified = []
         for t in merged:
+            if self._is_non_title_phrase(t, multi_mode=len(merged) >= 2):
+                continue
             hits = self.kg.link_movie(t, top_k=1, min_score=86.0)
             if hits:
                 verified.append(t)
-        return verified if len(verified) >= 2 else []
+        return verified if len(verified) >= 2 else (verified if len(merged) == 1 and len(verified) == 1 else [])
 
     def _call_llm_dst(self, state: dict[str, Any], message: str) -> tuple[dict[str, Any], float, int, int]:
         if self.llm is None or not self.llm.enabled:
@@ -852,6 +994,38 @@ class MovieRecommender:
                 "label": a["label"], "desc": _human_constraint({"pred": a["pred"], "label": a["label"]}),
             }
 
+    def _induce_from_single_seed(self, state: dict[str, Any], seed_uri: str) -> None:
+        """Induce a clean taste constraint from a single liked movie (director if >=3 films, else specific genre)."""
+        rec = self.kg.movies.get(seed_uri)
+        if not rec:
+            return
+        dirs = list(rec["attrs"].get(P_DIRECTOR, ()))
+        if dirs:
+            best_d = max(dirs, key=lambda d: len(self.kg.inv_index.get((P_DIRECTOR, d), ())))
+            if len(self.kg.inv_index.get((P_DIRECTOR, best_d), ())) >= 3:
+                lbl = self.kg.label_of(best_d)
+                ckey = f"P57:{best_d.rsplit('/', 1)[-1]}"
+                state["constraints"][ckey] = {
+                    "slot": "director", "pred": P_DIRECTOR, "val": best_d,
+                    "label": lbl, "desc": _human_constraint({"pred": P_DIRECTOR, "label": lbl}),
+                }
+                return
+        genres = list(rec["attrs"].get(P_GENRE, ()))
+        cand_g = [
+            (len(self.kg.inv_index.get((P_GENRE, g), ())), g)
+            for g in genres
+            if len(self.kg.inv_index.get((P_GENRE, g), ())) >= 15
+        ]
+        if cand_g:
+            cand_g.sort(key=lambda x: x[0])  # most specific genre with >=15 films
+            _, best_g = cand_g[0]
+            lbl = self.kg.label_of(best_g)
+            ckey = f"P136:{best_g.rsplit('/', 1)[-1]}"
+            state["constraints"][ckey] = {
+                "slot": "genre", "pred": P_GENRE, "val": best_g,
+                "label": lbl, "desc": _human_constraint({"pred": P_GENRE, "label": lbl}),
+            }
+
     def _render_recommendations(self, state: dict[str, Any], rec_uris: list[str], extra_note: str = "") -> str:
         titles = [_format_movie(self.kg, u) for u in rec_uris]
         reasons = [_human_constraint(c) for c in state["constraints"].values()]
@@ -863,9 +1037,10 @@ class MovieRecommender:
         state["last_reasons"] = reasons
 
         title_str = _join_natural(titles)
+        pronoun_verb = "it matches" if len(titles) == 1 else "they match"
         if reasons:
             reason_str = _join_natural(reasons)
-            reply = f"I recommend {title_str}, as they match {reason_str}."
+            reply = f"I recommend {title_str}, as {pronoun_verb} {reason_str}."
         else:
             reply = f"Based on your taste, I recommend {title_str}."
         if extra_note:
@@ -878,6 +1053,7 @@ class MovieRecommender:
         state: Optional[dict[str, Any]],
         message: str,
         pre_dst: Optional[dict[str, Any]] = None,
+        topic_action: Optional[str] = None,
     ) -> RecTurnResult:
         t0 = time.perf_counter()
         st = {**(state or empty_rec_state())}
@@ -926,7 +1102,8 @@ class MovieRecommender:
             if st["last_reasons"] and st["last_recommended"]:
                 ts = _join_natural([_format_movie(self.kg, u) for u in st["last_recommended"]])
                 rs = _join_natural(st["last_reasons"])
-                return finish(f"I suggested {ts} because they match {rs}.", [], "explain")
+                pv = "it matches" if len(st["last_recommended"]) == 1 else "they match"
+                return finish(f"I suggested {ts} because {pv} {rs}.", [], "explain")
             return finish("I recommended those based on similarity and audience ratings in the knowledge graph.", [], "explain")
 
         if intent == "chitchat":
@@ -1012,34 +1189,56 @@ class MovieRecommender:
                 return finish(msg_p, [], "pivot_offer")
             return finish("You've gone through all matching films in the knowledge graph! Would you like to start a new search?", [], "empty")
 
-        # --- Decide reset vs merge cleanly (fixes BOTH Clint Eastwood reset bug AND stale bleed!) ---
+        # --- Decide reset vs merge cleanly (fixes stale bleed, genre stacking & preserves genuine refinements!) ---
         should_reset = False
         has_prior = bool(st["constraints"] or st["liked_uris"] or st["last_recommended"] or st["theme_query"] or st["year_min"] is not None or st["year_max"] is not None)
         new_liked = dst.get("liked") or []
+        is_additive = bool(_ADDITIVE_RE.search(msg_low))
+        has_prior_genre = any(c["pred"] == P_GENRE for c in st["constraints"].values())
+        has_prior_creator = any(c["pred"] in PERSON_PREDS for c in st["constraints"].values())
+        only_era = (
+            (dst.get("year_min") is not None or dst.get("year_max") is not None)
+            and not new_liked
+            and not any(dst.get(s) for s in ("genre", "director", "actor", "composer", "costume", "writer", "crew", "studio"))
+        )
+        is_narrowing_pref = bool(
+            re.search(r"\b(?:i'd\s+prefer|i\s+would\s+prefer|i\s+prefer|rather\s+watch|make\s+it)\b", msg_low)
+            and not (dst.get("genre") and has_prior_genre)
+        )
         if has_prior:
-            if _EXPLICIT_RESET_RE.search(msg_low):
+            if topic_action == "reset" or _EXPLICIT_RESET_RE.search(msg_low):
                 should_reset = True
-            elif len(new_liked) >= 2 and not re.search(r"\b(?:also|too|as\s+well)\b", msg_low):
+            elif (
+                topic_action == "new_topic"
+                and not st.get("pending_clarification")
+                and not st.get("pending_pivot")
+                and not is_additive
+                and not only_era
+                and not is_narrowing_pref
+            ):
                 should_reset = True
-            elif _STANDALONE_OPEN_RE.search(message) and not re.search(r"\b(?:also|too|as\s+well)\b", msg_low):
+            elif len(new_liked) >= 1 and not is_additive:
+                should_reset = True
+            elif _STANDALONE_OPEN_RE.search(message) and not is_additive:
                 # Brand-new standalone request always resets even if a prior clarification was abandoned!
                 should_reset = True
+            elif dst.get("genre") and has_prior_genre and not is_additive and not has_prior_creator:
+                # Switching from one pure genre to another (e.g. comedy -> sci-fi -> western) replaces cleanly instead of intersecting to 0!
+                new_g_norm = norm_text(GENRE_SYNONYMS.get(norm_text(str(dst["genre"])), str(dst["genre"])))
+                prior_g_norms = {norm_text(c["label"]) for c in st["constraints"].values() if c["pred"] == P_GENRE}
+                if new_g_norm not in prior_g_norms:
+                    should_reset = True
             elif st.get("pending_clarification") and not st["last_recommended"]:
                 # Answering a clarification! Keep existing genre UNLESS user explicitly gave a DIFFERENT genre
-                if dst.get("genre") and any(c["pred"] == P_GENRE for c in st["constraints"].values()):
+                if dst.get("genre") and has_prior_genre:
                     should_reset = True
                 else:
                     should_reset = False
             elif intent == "reset":
                 should_reset = True
-            elif st["last_recommended"] and intent == "recommend" and not re.search(r"\b(?:also|too|as\s+well|instead\s+from|only)\b", msg_low):
-                # Era-only tweak after recs ("I prefer 90s movies actually") stays additive!
-                only_era = (
-                    (dst.get("year_min") is not None or dst.get("year_max") is not None)
-                    and not new_liked
-                    and not any(dst.get(s) for s in ("genre", "director", "actor", "composer", "costume", "writer", "crew", "studio"))
-                )
-                if not only_era:
+            elif st["last_recommended"] and intent == "recommend" and not is_additive:
+                # Era-only or creator+new-genre tweak stays additive!
+                if not only_era and not is_narrowing_pref:
                     should_reset = True
 
         if should_reset:
@@ -1058,46 +1257,64 @@ class MovieRecommender:
         if dst.get("min_duration") is not None:
             st["min_duration"] = int(dst["min_duration"])
 
-        # --- Apply liked movies with joint homonym disambiguation (fixes remakes like Marie Antoinette 2006 vs 1938!) ---
+        # --- Apply liked movies (franchise family expansion for 1 seed; joint IDF homonym disambiguation for 2+) ---
         unresolved_msgs: list[str] = []
-        cand_lists: list[list[tuple[float, str]]] = []
-        for title in new_liked:
-            mh = self.kg.link_movie(title, top_k=3, min_score=78.0)
-            if mh:
-                top_sc = mh[0][0]
-                near = [(sc, u) for sc, u in mh if sc >= max(78.0, top_sc - 3.0)][:3]
-                cand_lists.append(near)
-            else:
-                unresolved_msgs.append(title)
-
+        matched_family_note = ""
         resolved_seeds: list[str] = []
-        if len(cand_lists) >= 2 and len(cand_lists) <= 5 and any(len(cl) > 1 for cl in cand_lists):
-            best_combo = None
-            best_val = (-1.0, -1.0)
-            for combo in itertools.product(*cand_lists):
-                uris = [u for _, u in combo]
-                if len(set(uris)) < len(uris):
-                    continue
-                ca = self.kg.common_attributes(uris)
-                top_shared = sum(a["score"] for a in ca["shared_attrs"][:2])
-                if ca["shared_decade"] is not None:
-                    top_shared += 1.0
-                q_sum = sum(self.kg.movie_quality_score(u) for u in uris)
-                val = (round(top_shared, 3), round(q_sum, 3))
-                if val > best_val:
-                    best_val = val
-                    best_combo = uris
-            resolved_seeds = best_combo or [cl[0][1] for cl in cand_lists]
-        else:
-            resolved_seeds = [cl[0][1] for cl in cand_lists]
+        if len(new_liked) == 1:
+            raw_t = new_liked[0]
+            fam = self.kg.link_movie_family(raw_t, max_items=3)
+            if fam:
+                resolved_seeds = fam
+                if len(fam) >= 2 or norm_text(self.kg.movies[fam[0]]["title"]) != norm_text(raw_t):
+                    matched_str = _join_natural([_format_movie(self.kg, u) for u in fam])
+                    matched_family_note = f"(Matched {matched_str}.)"
+            else:
+                unresolved_msgs.append(raw_t)
+        elif len(new_liked) >= 2:
+            cand_lists: list[list[tuple[float, str]]] = []
+            for title in new_liked:
+                mh = self.kg.link_movie(title, top_k=3, min_score=78.0)
+                if mh:
+                    top_sc = mh[0][0]
+                    near = [(sc, u) for sc, u in mh if sc >= max(78.0, top_sc - 3.0)][:3]
+                    cand_lists.append(near)
+                else:
+                    unresolved_msgs.append(title)
+
+            if len(cand_lists) >= 2 and len(cand_lists) <= 5 and any(len(cl) > 1 for cl in cand_lists):
+                best_combo = None
+                best_val = (-1.0, -1.0)
+                for combo in itertools.product(*cand_lists):
+                    uris = [u for _, u in combo]
+                    if len(set(uris)) < len(uris):
+                        continue
+                    ca = self.kg.common_attributes(uris)
+                    top_shared = sum(a["score"] for a in ca["shared_attrs"][:2])
+                    if ca["shared_decade"] is not None:
+                        top_shared += 1.0
+                    q_sum = sum(self.kg.movie_quality_score(u) for u in uris)
+                    val = (round(top_shared, 3), round(q_sum, 3))
+                    if val > best_val:
+                        best_val = val
+                        best_combo = uris
+                resolved_seeds = best_combo or [cl[0][1] for cl in cand_lists]
+            else:
+                resolved_seeds = [cl[0][1] for cl in cand_lists]
 
         for u in resolved_seeds:
             if u not in st["liked_uris"]:
                 st["liked_uris"].append(u)
+        has_explicit_slot = any(
+            dst.get(s) and str(dst.get(s)).strip().lower() not in ("null", "none", "")
+            for s in ("genre", "director", "composer", "costume", "writer", "crew", "actor", "studio")
+        )
         if len(resolved_seeds) >= 2:
             self._induce_constraints_from_liked(st, resolved_seeds)
+        elif len(resolved_seeds) == 1 and not has_explicit_slot:
+            self._induce_from_single_seed(st, resolved_seeds[0])
 
-        # --- Apply structured slots (with automatic cross-role person rescue!) ---
+        # --- Apply structured slots (with automatic cross-role person rescue + clean genre replacement!) ---
         slot_order = ("genre", "director", "composer", "costume", "writer", "crew", "actor", "studio", "country", "award")
         for slot in slot_order:
             val = dst.get(slot)
@@ -1106,9 +1323,14 @@ class MovieRecommender:
             val_s = GENRE_SYNONYMS.get(norm_text(str(val)), str(val)) if slot == "genre" else str(val)
             # Check if answering a yes/no studio clarification
             linked = self.kg.link_slot_value(slot, val_s, min_score=78.0)
+            if not linked and slot == "genre" and val_s in _GENRE_FALLBACK:
+                linked = self.kg.link_slot_value("genre", _GENRE_FALLBACK[val_s], min_score=78.0)
             if linked:
                 _, p_uri, v_uri = linked[0]
                 lbl = self.kg.label_of(v_uri)
+                if slot == "genre" and not is_additive:
+                    for old_k in [k for k, c in st["constraints"].items() if c["pred"] == P_GENRE]:
+                        st["constraints"].pop(old_k, None)
                 ckey = f"{p_uri.rsplit('/', 1)[-1]}:{v_uri.rsplit('/', 1)[-1]}"
                 st["constraints"][ckey] = {
                     "slot": PRED_ROLE_NAME.get(p_uri, slot),
@@ -1175,13 +1397,15 @@ class MovieRecommender:
             picks = cands_all[: self.top_k]
             st["last_recommended"] = picks
             st["excluded_uris"] = list(dict.fromkeys(st["excluded_uris"] + picks))
-            note = ""
+            notes: list[str] = []
+            if matched_family_note:
+                notes.append(matched_family_note)
             if st.get("max_duration") is not None and not self.kg.has_duration_data:
                 if any(self.kg.movies[u]["is_short"] for u in picks):
-                    note = "(Note: exact numeric runtimes are absent from the KG, so I prioritized short films.)"
+                    notes.append("(Note: exact numeric runtimes are absent from the KG, so I prioritized short films.)")
                 else:
-                    note = f"(Note: exact numeric runtimes aren't stored in the KG, so please verify length is under {st['max_duration']} minutes.)"
-            return finish(self._render_recommendations(st, picks, extra_note=note), picks, "recommend")
+                    notes.append(f"(Note: exact numeric runtimes aren't stored in the KG, so please verify length is under {st['max_duration']} minutes.)")
+            return finish(self._render_recommendations(st, picks, extra_note=" ".join(notes)), picks, "recommend")
 
         # 0 exact matches -> try smart single-constraint relaxation pivot!
         rpiv = self._find_relaxation_pivot(st)
