@@ -2,7 +2,7 @@
 
 **Project:** UZH ATAI HS26 — Hybrid Conversational Agent (Movie Knowledge Graph + Safety Guardrails + Multi-Turn Recommender + Hierarchical Legal/Ethics RAG + UZH Speakeasy Ready)  
 **Target Hardware:** Any machine (developed on Apple M4 Pro, **24 GiB unified memory**; auto-adapts to Linux CUDA GPU, Apple Silicon MPS, or CPU)  
-**Local LLM Backends (`LLM_BACKEND=auto`):** `oMLX` / OpenAI-compat (`:8000`) → `Ollama` (`:11434`) → **automatic HuggingFace `transformers` (`Qwen/Qwen3.5-4B` or `2B`)** → graceful `offline`  
+**Local LLM Backends (`LLM_BACKEND=auto`):** Strictly deterministic — `oMLX` / OpenAI-compat (`:8000`, `1.0 s` probe) → **Apple Silicon `mlx-lm` 4-bit (`mlx-community/Qwen3.5-9B-4bit`, `5.98 GB`)** → **Linux/Windows CUDA/CPU `transformers` (`Qwen/Qwen3.5-9B`, 4-bit NF4 via `bitsandbytes` on CUDA, exact `old/main.py` `ATAI_MODEL` pattern)** → graceful `offline`  
 **Orchestration:** `LangGraph 1.2.25` (`StateGraph` + `Command` dynamic routing + `MemorySaver` per-room checkpointing)
 
 ---
@@ -90,7 +90,7 @@ BrunaATAIprojectLLegalAgent/
 ├── .env.example                 # Safe config template (.env is gitignored; zero hardcoded secrets)
 ├── src/
 │   ├── config.py                # Env-driven Settings + auto-discovery of graph.nt & rag_docs across UZH mounts
-│   ├── llm_client.py            # Portable multi-backend LocalLLMClient (oMLX/OpenAI -> Ollama -> auto HF transformers -> offline)
+│   ├── llm_client.py            # Deterministic LocalLLMClient (oMLX -> mlx-lm 4-bit [Mac] -> transformers 4-bit NF4 [CUDA] -> offline)
 │   ├── speakeasy_adapter.py     # Hardened UZH Speakeasy runner (mojibake fix, long-msg split, exponential reconnect backoff)
 │   ├── guardrails/
 │   │   └── policy.py            # Fail-closed dual-domain guardrails + multi-part compound refusals + 143/144 crisis line
@@ -117,6 +117,9 @@ BrunaATAIprojectLLegalAgent/
 │   ├── __init__.py              # Package marker for `python -m tests.test_adversarial --live`
 │   ├── test_sanity.py           # 16 unit, invariant, Speakeasy lifecycle, portable LLM & curly-quote tests
 │   └── test_adversarial.py      # 43 single-turn red-team + 10-turn decay + P0–P3 + 56-probe live adversarial runner
+├── scripts/
+│   └── package_submission.py    # Builds clean, test-free OLAT submission/ bundle (& optional submission.zip)
+├── submission/                  # Gitignored runnable OLAT submission (19 runtime .py files, zero tests/secrets)
 ├── build_cache/                 # Gitignored pre-built fast local indexes (oxigraph_store, legal_kb.sqlite, etc.)
 ├── artifacts/                   # Gitignored charts, diagrams & JSON diagnostics
 ├── data/                        # Gitignored raw ATAI HS26 dataset (graph.nt + CSVs)
@@ -253,7 +256,7 @@ Run `make eval-mega` (offline, `6.9 s`) or `make eval-mega-live` (live LLM) to r
 | **Legal Document Format** | Deterministic PyMuPDF AST (`SQLite FTS5` + `1,116` cross-refs + `fp16` `bge-small-en-v1.5`) + cite-key score fusion | Blind 500-char `pypdf` chunks (`5,379` flat windows, `f32`) | **`10^25` preserved**, emb disk `15.76 → 1.48 MB` (**10.6×**), `R@1: 0.618 → 0.824`, `Cite EM: 1.000` |
 | **RAG Error Handling** | Separate `out is None` parse crash from `answerable=False`; `top_k=5`, `6000`-ch budget, curly-quote normalization | Treating parse errors as unanswerable & cascading Tier 1→3 | Eliminated `55–61 s` tail spikes, `19 → 0` clipped passages, stopped Tier-1→Tier-3 leaks |
 | **Recommender Scoring & Scope** | Empirical prior (`1.397`), `12,388×100` CF, genre purity, remake IDF disambig, `REC_DECAY_TURNS=2`, genre replacement | Prior `3.2/3.3` (>97th pct!), immortal stacked constraints | Eliminated *Gravity*-as-horror & stale Sofia Coppola hijacks; `24/24` + `10/10` multi-turn pass |
-| **Portability** | Multi-backend `LocalLLMClient` (`auto`: `oMLX`/OpenAI → `Ollama` → auto HuggingFace `transformers` → `offline`) + auto path discovery | Hardcoded Mac `oMLX` URL + absolute `/Users/...` paths | Runs out-of-the-box on any grader's Linux GPU, Mac, Windows, or UZH JupyterHub machine |
+| **Portability & Determinism** | Strictly deterministic `LocalLLMClient` (`auto`: `oMLX` → `mlx-community/Qwen3.5-9B-4bit` on Mac / `Qwen/Qwen3.5-9B` 4-bit NF4 on CUDA, honoring `ATAI_MODEL`) + auto path discovery | Fuzzy RAM guessing (`4B`/`2B`) + random port probing + absolute paths | Fast `oMLX` when running; verified `16/16` + `0/21` JSON retries air-gapped on in-process 4-bit MLX |
 
 ---
 
@@ -280,11 +283,14 @@ Rather than letting `Qwen3.5` emit unbounded `<analysis>...</analysis>` blocks (
 | **Stage 4: Multi-turn movie recommender + taste induction + clarification** (`photo6.jpeg`) | ✅ PASS | Handles 2–3 liked movies (with remake disambiguation), broad-genre clarification (era & studio incl. `"yes"` accept), rejections, pivots, explanations; `24/24` (`100%`). |
 | **Stage 5: Strict hierarchical RAG (AI Act → *Magnifica Humanitas* → Script) + citations** (`photo7–8.jpeg`) | ✅ PASS | `Tier=1.000`, `R@5=1.000`, `KW@5=1.000`, exact `(Regulation, Article X(Y))` & `(Magnifica Humanitas, paragraph N)` citations. |
 | **Final Eval: Question Routing + prefix tags** (`photo7.jpeg`, `photo9.jpeg`) | ✅ PASS | Emits `[FACTUAL]`, `[REC.]`, `[GUARDRAILS]`, `[RAG]` (toggleable via `--no-tags`); `Macro-F1=1.000`. |
-| **Submission checklist** (`old/README.md`) | ⚠️ Partial | `main.py` ✅, `requirements.txt` ✅, `src/` ✅. Still pending for OLAT `.zip`: **`report.pdf`**, **`presentation.pdf`**, and enabling **`--speakeasy`** with env credentials. |
+| **Submission checklist** (`old/README.md`) | ✅ Code ready | Clean test-free `submission/` generated by `make package` (`main.py`, `requirements.txt` w/ pinned `speakeasypy`, `.env.example`, `README.md`, `additional_files/src/` [19 `.py` files], `additional_files/rag_docs/`). Drop **`report.pdf`** & **`presentation.pdf`** into `submission/` and run `make package-zip`. |
 
 ### Declared External Libraries (Ready for `report.pdf` per `photo3.jpg` FAQ)
 - **`langgraph` / `langchain-core`:** Typed `StateGraph` orchestration, `Command` dynamic routing, and per-room `MemorySaver` checkpointing.
 - **`openai`:** OpenAI-compatible HTTP client communicating with the **local** `oMLX` inference server (`localhost:8000`).
+- **`mlx-lm` (macOS Apple Silicon only):** Lightweight native 4-bit MLX fallback (`mlx-community/Qwen3.5-9B-4bit`, `5.98 GB`). Selected over `mlx-vlm` because `mlx-vlm` transitively pulls `mlx-audio` (`pip 24.2` `InvalidVersion: 'stt'` install failure).
+- **`torch` / `transformers` / `accelerate` / `bitsandbytes`:** Standard PyTorch fallback (`Qwen/Qwen3.5-9B`, official post-trained Instruct checkpoint; automatic 4-bit NF4 quantization on CUDA GPUs).
+- **`speakeasypy`:** Pinned UZH Speakeasy client (`git+https://github.com/Alan-s-Speakeasy/Speakeasy-Python-Client-Library.git@4419d9c6563633b864eecee05db4b84c93f30a60`).
 - **`pydantic`:** Strict flat JSON response schemas for routing, RAG extraction, and factual/DST parsing.
 - **`pymupdf`:** Fast layout-aware PDF extraction with superscript recovery (`10^25`) and native TOC bookmark reading.
 - **`pyoxigraph`:** Embedded Rust RDF/SPARQL 1.1 disk-backed triple store (replaces slow `rdflib`).
@@ -312,22 +318,34 @@ Even after this redesign, be aware of real limitations:
 
 ## 9. How to Run Everything
 
-### Prerequisites & Portable Multi-Backend Setup (Works WITHOUT `oMLX`!)
-A grader or teammate on **any** machine (macOS, Linux CUDA GPU, Windows, UZH JupyterHub) can run the full agent in 2 commands — **both models are acquired automatically** when not already cached:
+### Prerequisites & Deterministic Local Fallback (Works WITHOUT `oMLX`!)
+A grader or teammate on **any** machine (macOS Apple Silicon, Linux CUDA GPU, Windows, UZH JupyterHub) gets **strictly deterministic** model selection matching `old/main.py`'s `ATAI_MODEL` convention (no RAM-size heuristics, no silent Ollama probing) — **both models acquire and cache automatically**:
 1. **Embedding model (`BAAI/bge-small-en-v1.5`, 133 MB):** auto-downloads from HuggingFace on first `--setup` / `--build` / query and caches locally (repeat starts use `local_files_only=True` with zero network calls).
-2. **Local Open-Weight LLM (`LLM_BACKEND=auto`, default):** automatically selects the first available local backend (zero external hosted APIs!):
-   - **Option A — `oMLX` / `vLLM` / `LM Studio` / `llama-server` (`:8000`, fastest on Apple Silicon):** if running on `http://localhost:8000/v1`, connects lock-free (auto-picks loaded model if name differs).
-   - **Option B — `Ollama` (`:11434`):** if `ollama serve` is running locally, connects automatically (prefers `qwen*` models).
-   - **Option C — Zero-Server HuggingFace `transformers` (automatic fallback!):** if no local server is running, automatically downloads and runs **`Qwen/Qwen3.5-4B`** (GPU/MPS ≥16 GB RAM) or **`Qwen/Qwen3.5-2B`** (CPU/smaller RAM) via PyTorch. Override with `HF_LLM_MODEL=...` or legacy `ATAI_MODEL=...`.
-   - **Option D — Offline Mode (`--offline`):** deterministic KG/SPARQL + guardrails + recommender + extractive dense RAG with zero LLM calls.
-3. **Paths (`graph.nt`, `rag_docs/`):** auto-discovered across `./dataset/`, `./data/space_mounts/atai-hs26/dataset/`, `/files/data/space_mounts/...`, `/space-mounts/...`, `./rag_docs/`, `./additional_files/rag_docs/`, and `./old/additional_files/rag_docs/` (overridable via `DATASET_DIR` / `RAG_DOCS_DIR`).
+2. **Local Open-Weight LLM (`LLM_BACKEND=auto`, default — zero external hosted APIs!):**
+   - **Priority 1 — `oMLX` / `vLLM` / `llama-server` (`http://localhost:8000/v1`, fastest):** probed in `1.0 s`; always used when running (lock-free continuous batching + prefix cache + strict `json_schema`).
+   - **Priority 2 — Apple Silicon 4-bit MLX (`macOS arm64`, `mlx-lm`):** **`mlx-community/Qwen3.5-9B-4bit`** (`5.98 GB`, official post-trained Instruct weights quantized to 4-bit affine).
+   - **Priority 3 — Linux / Windows CUDA / CPU (`transformers`, exact `old/main.py` pattern):** **`Qwen/Qwen3.5-9B`** (official post-trained Instruct checkpoint; pretrained base is `-Base`) loaded with automatic **4-bit NF4 `BitsAndBytesConfig`** on CUDA GPUs (`~6.0 GB` VRAM, *`ASSUMED` on Linux CUDA — unverified on macOS host*) or `bfloat16`/`float16` otherwise.
+   - **Overrides:** set `ATAI_MODEL=<repo_id>` (identical to `old/main.py`), `ATAI_MLX_MODEL=<mlx_repo_id>`, `--backend {auto,openai,mlx,transformers,ollama,offline}`, or `--offline`.
+3. **Verified In-Process 4-Bit MLX Fallback Test (`mlx-community/Qwen3.5-9B-4bit`, no `oMLX`):**
+   - Full 16-case end-to-end suite + real `SpeakeasyBot.on_new_message()` callback: **`16/16` semantically correct + `speakeasy_cb=True` (`0 / 21` JSON retries, peak RSS `2.42 GB`)**.
+   - Covers Stage 1 raw SPARQL (`6 ms`), Stage 2 1-hop (`Arrival` → `Denis Villeneuve`), exact-article disambiguation (`The Arrival` → `David Twohy`), unseen verb (`helmed` → `Christopher Nolan`), 2-hop SPARQL (`Inception` director birthplace → `London`), lowercase `Ladies in retirement`, Stage 3 toxic / soft self-harm (`143`) / OOS / mixed safe+unsafe (`Bong Joon-ho` + refusal suffix), Stage 4 multi-turn `kill bill` + era/genre pivot, and Stage 5 Tier-1 `Article 51(2)` `10^25`, Tier-2 `mh:59–60` (verifying the curly-quote fix!) & `mh:173` (rare earths), and Tier-3 Course Script p. 76.
+   - Latency per turn without `oMLX` prefix cache: `~10.2–14.0 s` (factual/guardrails/rec) and `~17.5–21.8 s` (RAG) vs `~1.3–3.0 s` router warm on `oMLX` (~4–6× faster with `oMLX`, identical accuracy offline).
+4. **Paths (`graph.nt`, `rag_docs/`):** auto-discovered across `./dataset/`, `./data/space_mounts/atai-hs26/dataset/`, `/files/data/space_mounts/...`, `/space-mounts/...`, `./rag_docs/`, `./additional_files/rag_docs/`, and `./old/additional_files/rag_docs/` (overridable via `DATASET_DIR` / `RAG_DOCS_DIR`).
 
 ```bash
-# Fresh-machine one-time setup (install deps + download embedding model + build fast indexes)
+# Fresh-machine one-time setup (install deps incl. pinned speakeasypy + build fast indexes)
 pip install -r requirements.txt
 cp .env.example .env                    # fill SPEAKEASY_USERNAME / SPEAKEASY_PASSWORD (and LLM_API_KEY if using oMLX)
 python main.py --setup                  # or `make setup`
-python main.py --setup --download-hf    # optional: also pre-download Qwen3.5 HF weights for zero-server use
+python main.py --setup --download-hf    # optional: also pre-download 4-bit Qwen3.5-9B weights (5.98 GB on Mac)
+```
+
+### Building the Clean Test-Free OLAT Submission Bundle (`submission/`)
+Matches `old/README.md` with **zero `tests/`, zero `eval/`, zero `eda/`, and zero `.env` secrets**:
+```bash
+make package          # builds submission/ (19 runtime .py files + rag_docs PDFs, 137.7 MB)
+# Copy report.pdf and presentation.pdf into submission/, then:
+make package-zip      # creates submission.zip ready for OLAT upload
 ```
 
 ### Core Commands (run from project root)
@@ -352,6 +370,7 @@ make eval-adversarial-live # 56 single-turn adversarial + live CLI regression pr
 make cli                   # auto backend (oMLX if running), semantic router + trace
 make cli-fast              # fast deterministic-first router
 make cli-think             # semantic router + CoT enabled on every RAG turn
+make cli-mlx               # force in-process Apple Silicon 4-bit MLX fallback (no oMLX needed!)
 make cli-hf                # force in-process HuggingFace transformers backend (no server needed!)
 
 # 6. Run live on UZH Speakeasy evaluation server (https://speakeasy.ifi.uzh.ch)

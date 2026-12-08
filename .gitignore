@@ -30,3 +30,7 @@ oxigraph_store/
 artifacts/
 logs/
 *.log
+
+# Generated OLAT submission bundle (rebuilt via `make package`)
+submission/
+submission.zip

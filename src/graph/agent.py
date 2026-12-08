@@ -226,7 +226,7 @@ class ConversationalAgent:
         # Warm-load embedding model lazily or once when dense is active
         self.startup_timings_s["rag_load"] = round(time.perf_counter() - t0, 3)
 
-        # 3. Portable local LLM client (oMLX/OpenAI -> Ollama -> auto HF transformers -> offline)
+        # 3. Deterministic local LLM client (oMLX -> MLX 4-bit / transformers 4-bit NF4 -> offline)
         if llm_client is not None:
             self.llm = llm_client
         else:
@@ -237,9 +237,11 @@ class ConversationalAgent:
                 timeout_s=self.settings.llm_timeout_s,
                 enabled=enable_llm,
                 backend=(llm_backend or self.settings.llm_backend),
+                mlx_model=self.settings.mlx_llm_model,
+                hf_model=(hf_llm_model or self.settings.hf_llm_model),
+                hf_load_in_4bit=self.settings.hf_load_in_4bit,
                 ollama_base_url=self.settings.ollama_base_url,
                 ollama_model=self.settings.ollama_model,
-                hf_model=(hf_llm_model or self.settings.hf_llm_model),
             )
 
         # 4. Domain specialists

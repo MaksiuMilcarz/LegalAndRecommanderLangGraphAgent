@@ -15,12 +15,17 @@ rapidfuzz>=3.10.0
 pymupdf>=2.2.0
 sentence-transformers>=3.0.0
 
-# Portable local LLM backends (OpenAI-compat oMLX/vLLM/Ollama + automatic HuggingFace fallback)
+# Deterministic local LLM backends (100% open-weight, zero external APIs)
+# 1. Local OpenAI-compat server (oMLX on Apple Silicon, vLLM, llama-server)
 openai>=1.60.0
+# 2. Native Apple Silicon 4-bit MLX fallback (lightweight, auto-installed only on macOS arm64)
+mlx-lm>=0.30.0; sys_platform == "darwin" and platform_machine == "arm64"
+# 3. Standard PyTorch / HuggingFace fallback (Linux/Windows CUDA 4-bit NF4 via bitsandbytes, or bf16/fp16)
 torch>=2.2.0
 transformers>=4.49.0
 accelerate>=0.34.0
 huggingface-hub>=0.25.0
+bitsandbytes>=0.44.0; sys_platform != "darwin"
 
 # Numerics, evaluation & visualization
 numpy>=1.26.0

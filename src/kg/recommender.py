@@ -891,9 +891,10 @@ class MovieRecommender:
                 kept_descs.append(yp)
             drop_desc = _human_constraint(drop_c)
             all_descs = kept_descs + [drop_desc]
+            drop_label = drop_desc[4:] if drop_desc.lower().startswith("the ") else drop_desc
             msg = (
                 f"There are no other unseen films matching {_join_natural(all_descs)}. "
-                f"Would you like recommendations for {_join_natural(kept_descs)} without the {drop_desc} constraint?"
+                f"Would you like recommendations for {_join_natural(kept_descs)} without the {drop_label} constraint?"
             )
             return msg, {"kind": "relax", "drop_key": drop_k, "desc": f"drop {drop_desc}"}
 

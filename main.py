@@ -2,11 +2,15 @@
 
 Compatible with UZH Speakeasy (`old/main.py` drop-in contract) AND portable across
 any machine without requiring oMLX:
-  - LLM backend auto-resolution (`--backend auto`, default):
-      1. Local OpenAI-compatible server (oMLX on Mac, vLLM, LM Studio, llama-server)
-      2. Local Ollama server (`http://localhost:11434/v1`)
-      3. Automatic HuggingFace download via PyTorch `transformers` (Qwen3.5-4B / 2B)
+  - Deterministic LLM backend selection (`--backend auto`, default):
+      1. Local OpenAI-compatible server (`oMLX` / vLLM / llama-server) at `LLM_BASE_URL`
+         (`http://localhost:8000/v1`, fast 1.0 s probe — always used first when running)
+      2. Apple Silicon (`macOS arm64`): native 4-bit `mlx-community/Qwen3.5-9B-4bit` (`mlx-lm`)
+      3. Linux / Windows CUDA / CPU: `Qwen/Qwen3.5-9B` (official post-trained Instruct)
+         via PyTorch `transformers` with automatic 4-bit NF4 (`bitsandbytes`) on CUDA
       4. Graceful offline deterministic + extractive mode (`--offline`)
+      (Override fallback model anytime via `ATAI_MODEL=<repo_id>`, matching `old/main.py`;
+       explicit `--backend ollama` is also supported.)
   - Embedding model (`BAAI/bge-small-en-v1.5`, 133 MB) auto-downloads from HuggingFace
     on first run and caches locally for zero-network startups thereafter.
 
@@ -14,8 +18,8 @@ Examples:
   First-time portable bootstrap:    python main.py --setup [--download-hf]
   Run on UZH Speakeasy (env/.env):  python main.py --speakeasy
   Interactive terminal chat:        python main.py --cli --trace
+  Force native MLX 4-bit fallback:  python main.py --cli --backend mlx --trace
   Force HuggingFace transformers:   python main.py --cli --backend transformers
-  Force Ollama:                     python main.py --cli --backend ollama
   Single question JSON trace:       python main.py --ask "What is Article 51(2)?" --trace
   Check active LLM backend health:  python main.py --health
   Build offline KG + Legal indexes: python main.py --build
@@ -29,7 +33,7 @@ import importlib.util
 import json
 import sys
 
-from src.config import get_settings, recommended_hf_llm_model
+from src.config import get_settings
 from src.graph.agent import ConversationalAgent
 from src.kg.store import KGStore
 from src.llm_client import LocalLLMClient
@@ -65,27 +69,29 @@ def run_setup(download_hf: bool = False, hf_model: str = "", force_build: bool =
     build_indexes(force=force_build, with_dense=True)
 
     # 2. Check available local LLM backend
-    target_hf = (hf_model or s.hf_llm_model or recommended_hf_llm_model()).strip()
     cli = LocalLLMClient(
         base_url=s.llm_base_url,
         api_key=s.llm_api_key,
         model=s.llm_model,
         backend="auto",
+        mlx_model=s.mlx_llm_model,
+        hf_model=(hf_model or s.hf_llm_model),
+        hf_load_in_4bit=s.hf_load_in_4bit,
         ollama_base_url=s.ollama_base_url,
         ollama_model=s.ollama_model,
-        hf_model=target_hf,
     )
-    print(f"[setup] Auto-detected LLM backend: {cli.describe()} ({cli.backend_info})")
+    print(f"[setup] Deterministic LLM backend: {cli.describe()} ({cli.backend_info})")
 
-    # 3. Optionally pre-download the open-weight HuggingFace model for zero-server execution
+    # 3. Optionally pre-download the deterministic 4-bit Instruct fallback model
     if download_hf:
-        print(f"[setup] Pre-downloading HuggingFace open-weight model '{target_hf}' (one-time)...")
-        local_dir = cli.download_hf_model()
-        print(f"[setup] Cached HuggingFace model at: {local_dir}")
-    elif cli.active_backend == "transformers":
+        repo_name = cli.mlx_model if cli.active_backend == "mlx" else cli.hf_model
+        print(f"[setup] Pre-downloading fallback model '{repo_name}' (one-time)...")
+        local_dir = cli.download_fallback_model()
+        print(f"[setup] Cached fallback model at: {local_dir}")
+    elif cli.active_backend in ("mlx", "transformers"):
         print(
-            f"[setup] Note: No local oMLX/Ollama server detected. On first query, '{target_hf}' will "
-            "auto-download via HuggingFace transformers (or run `python main.py --setup --download-hf` now)."
+            f"[setup] Note: oMLX not running. On first query, '{cli.model}' ({cli.active_backend}) will "
+            "auto-download (or run `python main.py --setup --download-hf` now)."
         )
     print("[setup] Ready! Run `python main.py --cli --trace` or `python main.py --speakeasy`.")
 
@@ -118,11 +124,11 @@ def main() -> None:
     ap.add_argument("--offline", action="store_true", help="Run without LLM calls (deterministic + extractive).")
     ap.add_argument(
         "--backend",
-        choices=("auto", "openai", "ollama", "transformers", "offline"),
+        choices=("auto", "openai", "mlx", "transformers", "ollama", "offline"),
         default=None,
-        help="Local LLM backend (default: auto -> oMLX/OpenAI -> Ollama -> HF transformers -> offline).",
+        help="Deterministic local LLM backend (default: auto -> oMLX -> mlx 4-bit [Mac] -> transformers 4-bit NF4 [CUDA/Linux]).",
     )
-    ap.add_argument("--hf-model", type=str, default="", help="Override HuggingFace model ID for transformers backend.")
+    ap.add_argument("--hf-model", type=str, default="", help="Override fallback model ID (same as ATAI_MODEL env var).")
     ap.add_argument("--reasoning", choices=("off", "auto", "always"), default=None, help="Adaptive CoT mode for RAG (default: auto).")
     ap.add_argument("--routing", choices=("semantic", "fast"), default=None, help="Router mode: semantic (LLM-first) or fast (deterministic-first).")
     ap.add_argument("--no-tags", action="store_true", help="Disable [FACTUAL]/[REC.]/[RAG]/[GUARDRAILS] prefix tags.")
@@ -162,9 +168,11 @@ def main() -> None:
             model=s.llm_model,
             timeout_s=s.llm_timeout_s,
             backend=(args.backend or s.llm_backend),
+            mlx_model=s.mlx_llm_model,
+            hf_model=(args.hf_model or s.hf_llm_model),
+            hf_load_in_4bit=s.hf_load_in_4bit,
             ollama_base_url=s.ollama_base_url,
             ollama_model=s.ollama_model,
-            hf_model=(args.hf_model or s.hf_llm_model),
         )
         ok, models, info = cli.health_check()
         print(json.dumps({

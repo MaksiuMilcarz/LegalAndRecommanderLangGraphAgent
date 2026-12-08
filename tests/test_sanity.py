@@ -292,13 +292,55 @@ class TestAgentEndToEndSanity(unittest.TestCase):
         self.assertNotIn('"', blk)
         self.assertIn("'the sum total of social conditions.'", blk)
 
+        # Real pinned speakeasypy package is installed with expected public API
+        from speakeasypy import Chatroom, EventType, Speakeasy, get_logger
+        self.assertTrue(callable(Speakeasy))
+        self.assertTrue(callable(Chatroom))
+        self.assertTrue(callable(get_logger))
+        self.assertTrue(hasattr(EventType, "MESSAGE"))
+
+        # Deterministic 4-bit Instruct fallback defaults (no Qwen3.5-4B / heuristic guessing)
+        import os
+        from src.config import (
+            DEFAULT_HF_FALLBACK_MODEL,
+            DEFAULT_MLX_FALLBACK_MODEL,
+            default_fallback_model,
+        )
+        from src.graph.state import GateDecision
+        from src.llm_client import _compact_schema_hint
+
+        self.assertEqual(DEFAULT_MLX_FALLBACK_MODEL, "mlx-community/Qwen3.5-9B-4bit")
+        self.assertEqual(DEFAULT_HF_FALLBACK_MODEL, "Qwen/Qwen3.5-9B")
+        old_atai = os.environ.pop("ATAI_MODEL", None)
+        old_hf = os.environ.pop("HF_LLM_MODEL", None)
+        try:
+            self.assertEqual(default_fallback_model(prefer_mlx=True), "mlx-community/Qwen3.5-9B-4bit")
+            self.assertEqual(default_fallback_model(prefer_mlx=False), "Qwen/Qwen3.5-9B")
+            os.environ["ATAI_MODEL"] = "Qwen/Qwen3.5-9B"
+            self.assertEqual(default_fallback_model(prefer_mlx=True), "Qwen/Qwen3.5-9B")
+        finally:
+            os.environ.pop("ATAI_MODEL", None)
+            if old_atai is not None:
+                os.environ["ATAI_MODEL"] = old_atai
+            if old_hf is not None:
+                os.environ["HF_LLM_MODEL"] = old_hf
+
+        hint = _compact_schema_hint(GateDecision)
+        self.assertIn('"route": <"FACTUAL"|"REC"|"RAG"|"GUARDRAILS">', hint)
+        self.assertIn('"is_self_harm": <boolean>', hint)
+
         # Portable LocalLLMClient resolves backends cleanly without downloading weights
         c_off = LocalLLMClient(enabled=False)
         self.assertEqual(c_off.active_backend, "offline")
-        c_hf = LocalLLMClient(backend="transformers", hf_model="Qwen/Qwen3.5-2B")
-        self.assertEqual(c_hf.active_backend, "transformers")
-        self.assertEqual(c_hf.model, "Qwen/Qwen3.5-2B")
-        c_ol = LocalLLMClient(backend="ollama", ollama_model="qwen3:8b")
+        c_mlx = LocalLLMClient(backend="mlx")
+        self.assertEqual(c_mlx.active_backend, "mlx")
+        self.assertEqual(c_mlx.model, "mlx-community/Qwen3.5-9B-4bit")
+        c_hf_def = LocalLLMClient(backend="transformers")
+        self.assertEqual(c_hf_def.active_backend, "transformers")
+        self.assertEqual(c_hf_def.model, "Qwen/Qwen3.5-9B")
+        c_hf_ov = LocalLLMClient(backend="transformers", hf_model="org/custom-9b-it")
+        self.assertEqual(c_hf_ov.model, "org/custom-9b-it")
+        c_ol = LocalLLMClient(backend="ollama", ollama_model="qwen3.5:9b")
         self.assertEqual(c_ol.active_backend, "ollama")
 
         # Full SpeakeasyBot lifecycle with fake Speakeasy + Chatroom (matches old/main.py API!)

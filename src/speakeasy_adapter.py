@@ -94,7 +94,8 @@ class SpeakeasyBot:
             except ImportError as exc:
                 raise ImportError(
                     "The 'speakeasypy' package is required for --speakeasy mode. "
-                    "Install it via: pip install speakeasypy  (or from the UZH ATAI course package)."
+                    "Install it via: pip install -r requirements.txt "
+                    "(pinned speakeasypy @ git+https://github.com/Alan-s-Speakeasy/Speakeasy-Python-Client-Library.git@4419d9c6563633b864eecee05db4b84c93f30a60)."
                 ) from exc
             self._speakeasy_cls = speakeasy_cls or Speakeasy
             self._event_msg = event_type_message if event_type_message is not None else EventType.MESSAGE

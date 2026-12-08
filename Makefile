@@ -1,12 +1,19 @@
 PY := .venv/bin/python
 
-.PHONY: setup setup-hf eda build build-rag build-kg test smoke eval eval-live eval-adversarial-live eval-mega eval-mega-live eval-live-think eval-live-fast eval-live-fast-route viz cli cli-think cli-fast cli-hf speakeasy health
+.PHONY: setup setup-hf package package-zip eda build build-rag build-kg test smoke eval eval-live eval-adversarial-live eval-mega eval-mega-live eval-live-think eval-live-fast eval-live-fast-route viz cli cli-think cli-fast cli-mlx cli-hf speakeasy health
 
 setup:
 	HF_HUB_DISABLE_XET=1 $(PY) main.py --setup
 
 setup-hf:
 	HF_HUB_DISABLE_XET=1 $(PY) main.py --setup --download-hf
+
+# Clean, test-free OLAT submission bundle matching old/README.md
+package:
+	$(PY) scripts/package_submission.py
+
+package-zip:
+	$(PY) scripts/package_submission.py --zip
 
 eda:
 	$(PY) src/eda/inspect_data.py
@@ -63,6 +70,9 @@ cli-fast:
 
 cli-think:
 	$(PY) main.py --cli --trace --routing semantic --reasoning always
+
+cli-mlx:
+	HF_HUB_DISABLE_XET=1 $(PY) main.py --cli --trace --backend mlx
 
 cli-hf:
 	HF_HUB_DISABLE_XET=1 $(PY) main.py --cli --trace --backend transformers
