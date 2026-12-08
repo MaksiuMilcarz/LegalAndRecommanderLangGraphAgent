@@ -46,10 +46,11 @@ from ..guardrails.policy import (
 from ..kg.factual import FactualQAEngine, is_raw_sparql
 from ..kg.recommender import MovieRecommender, empty_rec_state
 from ..kg.store import KGStore
-from ..llm_client import OMLXClient
+from ..llm_client import LocalLLMClient, OMLXClient
 from ..rag.pipeline import HierarchicalRAGPipeline
 from ..rag.retriever import HierarchicalRAGRetriever
 from ..rag.store import LegalKBStore
+from ..speakeasy_adapter import fix_mojibake
 from .state import AgentState, GateDecision
 
 ROUTE_TAGS = {
@@ -184,6 +185,8 @@ class ConversationalAgent:
         enable_tags: Optional[bool] = None,
         reasoning_mode: Optional[str] = None,
         routing_mode: Optional[str] = None,
+        llm_backend: Optional[str] = None,
+        hf_llm_model: Optional[str] = None,
         parallel_rag_extract: bool = False,
     ):
         t_init = time.perf_counter()
@@ -223,16 +226,20 @@ class ConversationalAgent:
         # Warm-load embedding model lazily or once when dense is active
         self.startup_timings_s["rag_load"] = round(time.perf_counter() - t0, 3)
 
-        # 3. LLM client (lock-free OpenAI-compat for oMLX continuous batching)
+        # 3. Portable local LLM client (oMLX/OpenAI -> Ollama -> auto HF transformers -> offline)
         if llm_client is not None:
             self.llm = llm_client
         else:
-            self.llm = OMLXClient(
+            self.llm = LocalLLMClient(
                 base_url=self.settings.llm_base_url,
                 api_key=self.settings.llm_api_key,
                 model=self.settings.llm_model,
                 timeout_s=self.settings.llm_timeout_s,
                 enabled=enable_llm,
+                backend=(llm_backend or self.settings.llm_backend),
+                ollama_base_url=self.settings.ollama_base_url,
+                ollama_model=self.settings.ollama_model,
+                hf_model=(hf_llm_model or self.settings.hf_llm_model),
             )
 
         # 4. Domain specialists
@@ -825,11 +832,12 @@ class ConversationalAgent:
     # --------------------------------------------------------- Public API
     def respond(self, message: str, room_id: str = "default") -> AgentResponse:
         t0 = time.perf_counter()
+        clean_message = fix_mojibake(message or "")
         with self._get_room_lock(room_id):
             out = self.graph.invoke(
                 {
                     "room_id": room_id,
-                    "user_message": message,
+                    "user_message": clean_message,
                     "t_start": t0,
                     "node_timings_ms": {},
                     "llm_calls": 0,

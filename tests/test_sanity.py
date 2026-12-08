@@ -269,6 +269,76 @@ class TestAgentEndToEndSanity(unittest.TestCase):
         self.assertIn("pre_route", mmd)
         self.assertIn("unified_gate", mmd)
 
+    def test_speakeasy_adapter_and_portable_llm_client(self):
+        from src.config import discover_dataset_dir, discover_rag_docs_dir
+        from src.llm_client import LocalLLMClient
+        from src.rag.pipeline import _format_passages
+        from src.speakeasy_adapter import SpeakeasyBot, fix_mojibake, split_long_message
+
+        # Path auto-discovery finds real dataset & rag_docs without env vars
+        self.assertTrue((discover_dataset_dir() / "graph.nt").exists())
+        self.assertTrue((discover_rag_docs_dir() / "primary_doc.pdf").exists())
+
+        # Mojibake repair & long-message splitting
+        self.assertEqual(fix_mojibake("Pedro AlmodÃ³var"), "Pedro Almodóvar")
+        self.assertEqual(len(split_long_message("A" * 200, max_len=3800)), 1)
+        self.assertGreaterEqual(len(split_long_message(("Sentence one. " * 120).strip(), max_len=400)), 4)
+
+        # Curly double-quote sanitization prevents MLX JSON string truncation (dev_mh_60 fix!)
+        hq = NodeHit("mh:60", "fallback", "paragraph", "Magnifica Humanitas, paragraph 60", "mh:60", "",
+                     "The common good consists in \u201cthe sum total of social conditions.\u201d", None, 10, 0.9)
+        blk = _format_passages([hq])
+        self.assertNotIn("\u201c", blk)
+        self.assertNotIn('"', blk)
+        self.assertIn("'the sum total of social conditions.'", blk)
+
+        # Portable LocalLLMClient resolves backends cleanly without downloading weights
+        c_off = LocalLLMClient(enabled=False)
+        self.assertEqual(c_off.active_backend, "offline")
+        c_hf = LocalLLMClient(backend="transformers", hf_model="Qwen/Qwen3.5-2B")
+        self.assertEqual(c_hf.active_backend, "transformers")
+        self.assertEqual(c_hf.model, "Qwen/Qwen3.5-2B")
+        c_ol = LocalLLMClient(backend="ollama", ollama_model="qwen3:8b")
+        self.assertEqual(c_ol.active_backend, "ollama")
+
+        # Full SpeakeasyBot lifecycle with fake Speakeasy + Chatroom (matches old/main.py API!)
+        posted: list[tuple[str, str]] = []
+        state_flags = {"logged_in": False, "registered": None, "listened": False}
+
+        class _FakeRoom:
+            def __init__(self, rid: str):
+                self.room_id = rid
+            def post_messages(self, msg: str):
+                posted.append((self.room_id, msg))
+
+        class _FakeSpeakeasy:
+            def __init__(self, host, username, password, logger=None):
+                self.host = host; self.username = username; self.password = password
+            def login(self):
+                state_flags["logged_in"] = True
+            def register_callback(self, cb, ev):
+                state_flags["registered"] = (cb, ev)
+            def start_listening(self):
+                state_flags["listened"] = True
+                cb, _ = state_flags["registered"]
+                cb("Who directed Interstellar?", _FakeRoom("r1"))
+                cb("Who directed 'AmÃ©lie'?", _FakeRoom("r2"))
+
+        bot = SpeakeasyBot(
+            agent=self.agent, username="TestBot", password="dummy_test_value",
+            speakeasy_cls=_FakeSpeakeasy, event_type_message="MESSAGE",
+        )
+        bot.listen()
+        self.assertTrue(state_flags["logged_in"])
+        self.assertTrue(state_flags["listened"])
+        self.assertEqual(bot.handled_messages, 2)
+        self.assertEqual(posted[0][0], "r1")
+        self.assertIn("Christopher Nolan", posted[0][1])
+
+        # Missing credentials raise helpful ValueError
+        with self.assertRaises(ValueError):
+            SpeakeasyBot(agent=self.agent, username="", password="", speakeasy_cls=_FakeSpeakeasy, event_type_message="MESSAGE")
+
 
 if __name__ == "__main__":
     unittest.main()

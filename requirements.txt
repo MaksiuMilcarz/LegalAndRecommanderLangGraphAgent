@@ -1,16 +1,31 @@
 # Core dependencies for ATAI HS26 Legal + Movie Conversational Agent
-# Install with: pip install -r requirements.txt
+# Install everything with: pip install -r requirements.txt
+
+# Orchestration & structured outputs
 langgraph>=1.2.0
 langchain-core>=1.4.0
-openai>=1.60.0
 pydantic>=2.10.0
 python-dotenv>=1.0.0
-pymupdf>=2.2.0
+
+# Knowledge Graph (Rust SPARQL 1.1) & fuzzy entity linking
 pyoxigraph>=0.5.0
 rapidfuzz>=3.10.0
+
+# Hierarchical PDF parsing & local embeddings (auto-downloads BAAI/bge-small-en-v1.5)
+pymupdf>=2.2.0
 sentence-transformers>=3.0.0
+
+# Portable local LLM backends (OpenAI-compat oMLX/vLLM/Ollama + automatic HuggingFace fallback)
+openai>=1.60.0
+torch>=2.2.0
+transformers>=4.49.0
+accelerate>=0.34.0
+huggingface-hub>=0.25.0
+
+# Numerics, evaluation & visualization
 numpy>=1.26.0
 scipy>=1.12.0
 matplotlib>=3.8.0
-# Optional for live Speakeasy deployment (uncomment when deploying):
-# speakeasypy
+
+# UZH Speakeasy chat server client (comment out only if installing offline without course pkg)
+speakeasypy @ git+https://github.com/Alan-s-Speakeasy/Speakeasy-Python-Client-Library.git@4419d9c6563633b864eecee05db4b84c93f30a60

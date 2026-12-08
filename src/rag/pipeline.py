@@ -50,7 +50,7 @@ Rules:
 - evidence_quote: one short verbatim quote from the winning passage preserving exact numbers, currencies, percentages (e.g. 7 %), and exponents (e.g. 10^25).
 - primary_citation: exact citation string copied verbatim from the winning passage header (e.g. "Regulation, Article 6(3)" or "Magnifica Humanitas, paragraph 178"). Use exact paragraph numbers!
 - secondary_citation: optional second passage citation if needed, else empty string "".
-- answer: concise, accurate, conversational 1-3 sentence grounded reply (no [RAG] prefix, no trailing parenthetical citation)."""
+- answer: concise, accurate, conversational 1-3 sentence grounded reply (no [RAG] prefix, no trailing parenthetical citation). Use single quotes '...' instead of double quotes when quoting text inside JSON strings."""
 
 RAG_THINK_SYSTEM_PROMPT = """You are a strict legal and academic evidence extractor with step-by-step verification.
 Answer ONLY from the numbered source passages below. Never use outside memory.
@@ -62,7 +62,7 @@ Rules:
 - evidence_quote: one short verbatim quote from the winning passage preserving exact figures and wording.
 - primary_citation: exact citation string copied verbatim from the winning passage header (e.g. "Regulation, Article 6(3)" or "Magnifica Humanitas, paragraph 178").
 - secondary_citation: optional second passage citation if needed, else empty string "".
-- answer: concise, accurate, conversational 1-3 sentence grounded reply (no [RAG] prefix, no trailing parenthetical citation)."""
+- answer: concise, accurate, conversational 1-3 sentence grounded reply (no [RAG] prefix, no trailing parenthetical citation). Use single quotes '...' instead of double quotes when quoting text inside JSON strings."""
 
 _HARD_LEGAL_CUE_RE = re.compile(
     r"\b(?:otherwise|unless|except|exception|derogation|notwithstanding|however|"
@@ -138,9 +138,14 @@ def _format_passages(hits: list[NodeHit], max_chars: int = 6000) -> str:
             body = h.parent_text
         else:
             body = h.text[:1800]
+        # Replace typographic double quotes with single quotes so strict MLX JSON grammars never terminate strings early (e.g. mh:60)
+        body = body.replace("\u201c", "'").replace("\u201d", "'").replace('"', "'")
         xref_txt = ""
         if i == 1 and h.cross_refs:
-            xparts = [f"\n  [Cross-ref {xr['citation']}]: {xr['snippet'][:320]}" for xr in h.cross_refs[:2]]
+            xparts = [
+                f"\n  [Cross-ref {xr['citation']}]: {xr['snippet'][:320].replace(chr(0x201c), chr(39)).replace(chr(0x201d), chr(39)).replace(chr(34), chr(39))}"
+                for xr in h.cross_refs[:2]
+            ]
             xref_txt = "".join(xparts)
         blk = f"[P{i} | Citation: {h.citation}]\n{body}{xref_txt}"
         if used + len(blk) > max_chars and blocks:

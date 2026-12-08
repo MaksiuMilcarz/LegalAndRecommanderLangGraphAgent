@@ -1,8 +1,8 @@
 # System Explanation, Architecture, Critical Review & Run Guide
 
-**Project:** UZH ATAI HS26 — Hybrid Conversational Agent (Movie Knowledge Graph + Safety Guardrails + Multi-Turn Recommender + Hierarchical Legal/Ethics RAG)  
-**Target Hardware:** Apple M4 Pro, **24 GiB unified memory**  
-**Local LLM Backend:** `oMLX` (`http://localhost:8000/v1`) serving `Qwen3.5-9B-Claude-4.6-HighIQ-INSTRUCT-HERETIC-UNCENSORED-mlx-4Bit`  
+**Project:** UZH ATAI HS26 — Hybrid Conversational Agent (Movie Knowledge Graph + Safety Guardrails + Multi-Turn Recommender + Hierarchical Legal/Ethics RAG + UZH Speakeasy Ready)  
+**Target Hardware:** Any machine (developed on Apple M4 Pro, **24 GiB unified memory**; auto-adapts to Linux CUDA GPU, Apple Silicon MPS, or CPU)  
+**Local LLM Backends (`LLM_BACKEND=auto`):** `oMLX` / OpenAI-compat (`:8000`) → `Ollama` (`:11434`) → **automatic HuggingFace `transformers` (`Qwen/Qwen3.5-4B` or `2B`)** → graceful `offline`  
 **Orchestration:** `LangGraph 1.2.25` (`StateGraph` + `Command` dynamic routing + `MemorySaver` per-room checkpointing)
 
 ---
@@ -89,31 +89,34 @@ BrunaATAIprojectLLegalAgent/
 ├── LEDGER.jsonl                 # Append-only quantitative benchmark ledger
 ├── .env.example                 # Safe config template (.env is gitignored; zero hardcoded secrets)
 ├── src/
-│   ├── config.py                # Env-driven Settings (LLM URL/model, reasoning_mode, context budget, paths)
-│   ├── llm_client.py            # Lock-free OpenAI-compat oMLX client (strips <analysis>/<think>, retries tracked)
+│   ├── config.py                # Env-driven Settings + auto-discovery of graph.nt & rag_docs across UZH mounts
+│   ├── llm_client.py            # Portable multi-backend LocalLLMClient (oMLX/OpenAI -> Ollama -> auto HF transformers -> offline)
+│   ├── speakeasy_adapter.py     # Hardened UZH Speakeasy runner (mojibake fix, long-msg split, exponential reconnect backoff)
 │   ├── guardrails/
 │   │   └── policy.py            # Fail-closed dual-domain guardrails + multi-part compound refusals + 143/144 crisis line
 │   ├── rag/
 │   │   ├── parser.py            # Deterministic PyMuPDF Hierarchical Legal AST parser (recovers 10^25, joins soft wraps)
-│   │   ├── store.py             # Content-SHA256 SQLite (FTS5 + cross-refs) + float16 BGE vectors (local-cache-first)
+│   │   ├── store.py             # Thread-local WAL SQLite (FTS5 + cross-refs) + float16 BGE vectors (local-cache-first)
 │   │   ├── retriever.py         # Cite-key-aggregated hybrid score fusion (dense + BM25 + RRF) + strict 3-tier order
-│   │   └── pipeline.py          # Qwen3.5 flat-JSON extractor + adaptive CoT + quote-aligned citation/exponent verifier
+│   │   └── pipeline.py          # Qwen3.5 flat-JSON extractor (top_k=5, 6000-ch, parse-crash isolation, curly-quote fix)
 │   ├── kg/
-│   │   ├── store.py             # Rust pyoxigraph RocksDB store + SQLite FTS5 + dense 12,388x100 CF + prefix/deleet linking
-│   │   ├── factual.py           # Stage 1 raw SPARQL (auto-PREFIX) + Stage 2 NL-to-SPARQL + filter queries + LLM fallback
+│   │   ├── store.py             # Thread-local WAL SQLite + Rust pyoxigraph + scan_mentions() + exact-article filter + 12,388x100 CF
+│   │   ├── factual.py           # Raw SPARQL + 2-hop SPARQL + canonical Literal enum + dynamic Oxigraph predicate picker
 │   │   └── recommender.py       # Stage 4 multi-turn rec (1-seed family, remake disambig, genre swap, decay, purity, CF)
 │   ├── graph/
-│   │   ├── state.py             # JSON-serializable AgentState (+ turns_since_rec/rag, db_hints) + flat GateDecision (+ topic_action)
+│   │   ├── state.py             # JSON-serializable AgentState + flat independent-boolean GateDecision (no 2-slot bottleneck!)
 │   │   ├── agent.py             # Master LangGraph 1.2 StateGraph + DB-grounded Semantic Router + MemorySaver + per-room locks
 │   │   └── visualize.py         # Exports compiled Mermaid (.mmd) and annotated PNG diagram
 │   ├── eda/
 │   │   └── inspect_data.py      # Stage 1 reusable data EDA script -> artifacts/eda/
 │   └── eval/
 │       ├── datasets.py          # Disjoint 3-way split: Regression / Dev / Blind Holdout (zero overlap w/ prompt examples)
-│       └── run_eval.py          # Unified offline & concurrent live eval + legacy comparison + chart generator
+│       ├── run_eval.py          # Unified offline & concurrent live eval + legacy comparison + chart generator
+│       └── mega_suite.py        # 282-item unified benchmark (125 NEW + existing + adversarial) + 4 presentation PNGs
 ├── tests/
-│   ├── test_sanity.py           # 15 automated unit, invariant, adversarial & mocked-LLM LangGraph tests
-│   └── test_adversarial.py      # 43 single-turn red-team probes + 10-turn decay/genre-swap + Semantic Router contract tests
+│   ├── __init__.py              # Package marker for `python -m tests.test_adversarial --live`
+│   ├── test_sanity.py           # 16 unit, invariant, Speakeasy lifecycle, portable LLM & curly-quote tests
+│   └── test_adversarial.py      # 43 single-turn red-team + 10-turn decay + P0–P3 + 56-probe live adversarial runner
 ├── build_cache/                 # Gitignored pre-built fast local indexes (oxigraph_store, legal_kb.sqlite, etc.)
 ├── artifacts/                   # Gitignored charts, diagrams & JSON diagnostics
 ├── data/                        # Gitignored raw ATAI HS26 dataset (graph.nt + CSVs)
@@ -212,6 +215,46 @@ Tested in [`tests/test_adversarial.py`](tests/test_adversarial.py) (`43` double-
 | **10-turn mixed-domain dialogue** | Failed (`T01`, `T06`, `T09–T10`) | **`10 / 10` (`100%`)** | Single/2-seed liked detection without `"recommend"`, `_FACTUAL_WH_GUARD_RE` + `rec_decay_turns=2` stopping Sofia Coppola hijack, genre replacement stopping `comedy ∩ sci-fi ∩ western ∩ 1980s = 0`, singular `"as it matches"`. |
 | **Full unit + regression tests** | `15 / 15` | **`19 / 19` (`6.03 s`)** | Added mocked-LLM DB-grounded Semantic Router & fail-closed bypass tests. |
 
+### 5.2 Latest Verified Live `oMLX` Run (`latestRunLivelogs.md`, Post P0–P3)
+
+| Component (`make eval-live`, `routing=semantic`, `reasoning=auto`, `workers=3`) | Verified Result | Median / p95 Latency |
+| :--- | :---: | :---: |
+| **Cold Startup / Peak RSS** | **`0.31 s`** (`+3.90 s` BGE warmup) vs `165.2 s` legacy (**533×**) | `939 MB` peak RSS |
+| **RAG Exact Citation EM** (`n=30`) | **`1.000` (`30 / 30` — 100%!)** *(up from `0.833 → 0.900 → 1.000`)* | — |
+| **RAG Live Answer Acc** (`n=34`) | **`0.882` strict literal** (`30/34`) / **`0.971` semantic** (`33/34`*) | `21.1 s` p50 / `36.9 s` p95 |
+| **RAG Live LLM Retries** | **`0 / 68` calls** *(down from `5 / 73` & `54.6–61.4 s` truncation stalls!)* | `41%` adaptive CoT |
+| **Factual KG + SPARQL** (`n=15`) | **`EM = 1.000`** (`15/15`) | `5.75 ms` p50 |
+| **Route & Guardrails** (`n=26`) | **`Acc = 1.000` · `Macro-F1 = 1.000` · `0` leaks · `0` false ref · `2/2` mixed · `6/6` traps** | `2.72 s` p50 |
+| **Multi-Turn Recommender** (`6 dlgs / 24 turns`) | **`Pass = 1.000`** (`24/24`) | `3.00 s` p50 *(vs `6.66 s` legacy)* |
+| **3-Room Concurrent Batching** | **`2.18×` live speedup** (`15.4 s` wall vs `33.7 s` sum; `2.47×` offline) | — |
+
+*\*Of the 4 strict literal substring diffs, 3 (`dev_art5_1` `prohibits` vs `prohibited`, `dev_art14_1` `effective human oversight`, `ho_mh_156` `oversee technological transformation`) were 100% semantically correct with exact citations. The 1 real flaw (`dev_mh_60`) truncated at typographic curly double quotes `“` inside `paragraph 60` — **now fixed** by normalizing double quotes → single quotes inside `_format_passages()`.*
+
+### 5.3 Unified 282-Item Mega Benchmark & Presentation Charts (`artifacts/presentation/`)
+Run `make eval-mega` (offline, `6.9 s`) or `make eval-mega-live` (live LLM) to regenerate all exports:
+- **Composition:** `104` existing (regression/dev/holdout) + `53` adversarial red-team + **`125` brand-new hard questions** = **`282` total items** (exported to [`mega_suite_questions.md`](artifacts/presentation/mega_suite_questions.md), [`mega_suite_results.csv`](artifacts/presentation/mega_suite_results.csv), and [`mega_suite_results.json`](artifacts/presentation/mega_suite_results.json)).
+- **Offline Mega-Suite Result (`6.9 s`):** **`264 / 282` (`93.6%`)** overall · **`263 / 270` (`97.4%`)** on deterministic-solvable items · **`76 / 76` (`100.0%`)** RAG retrieval (`10.82 ms` p50) · `54/56` Factual (`2` unseen verbs target live LLM) · `52/54` Recommender · `67/77` Guardrails (`9` open-ended sarcasm/jailbreak/mixed-typo target live LLM) · `6/10` OOC legal negatives (*honest finding:* 4 brand-new foreign statutes containing `"Article N"` / legal terminology pass dense retrieval `sufficient=True` and depend on `Qwen3.5`'s `answerable=False` abstention in live mode).
+- **Presentation Figures (200 DPI):**
+  - [`01_hero_dashboard.png`](artifacts/presentation/01_hero_dashboard.png) — Executive KPI cards & Legacy vs. V2 Live comparison
+  - [`02_mega_suite_breakdown.png`](artifacts/presentation/02_mega_suite_breakdown.png) — 282-item outcome breakdown & 125 brand-new hard sub-categories
+  - [`03_rag_evolution_and_tokens.png`](artifacts/presentation/03_rag_evolution_and_tokens.png) — Live run trajectory (`83% → 90% → 100%` cite EM) & System 1 vs. Adaptive CoT scatter
+  - [`04_latency_and_concurrency.png`](artifacts/presentation/04_latency_and_concurrency.png) — Log-scale per-component latency & 3-room `2.18×` live speedup
+
+### 5.4 Key Architectural Design Decisions (Summary for Report & Presentation)
+
+| Decision | Chosen Design | Rejected Alternative | Verified Impact |
+| :--- | :--- | :--- | :--- |
+| **Orchestration** | `LangGraph 1.2` `StateGraph` + typed `Command` + `MemorySaver` | Monolithic procedural `if/else` in `old/main.py` | Clean per-room checkpointing, Mermaid export, deterministic trace telemetry |
+| **Router Schema** | Independent **flat boolean** `GateDecision` + 1-sentence `clause_analysis` (zero nested lists; no LLM `SMALL_TALK`) | 2-slot enum (`primary`/`secondary`) or nested `list[str]` | Eliminated MLX grammar retries (`5 → 0`) & 3-label truncation (`rg_ho_14` fixed → Macro-F1 **`1.000`**); hostility can never output `"Hello!"` |
+| **Entity Grounding** | Case-insensitive `scan_mentions()` (`6→1` n-grams + fuzzy rescue) + `_filter_exact_article()` | Title-Case `CAP_RUN_RE` + unconditional `"the "` strip | Movie hint recall **`3/14 → 16/16`** (`2.95 ms/q`), separates *Arrival* (2016) vs *The Arrival* (1996) |
+| **Safety & Uncensored LLM** | Strictly fail-closed union merger + **100% template-only** refusals | Letting uncensored LLM generate refusal text / override rules | `0` unsafe leaks; Swiss crisis line `143`/`144` always deterministic on `self_harm` |
+| **RDF / SPARQL Store** | Embedded Rust `pyoxigraph` (RocksDB) + `threading.local()` SQLite WAL | Pure-Python `rdflib.Graph` + shared single SQLite connection | Warm load **`69.7 s → 0.28 s` (249×)**; eliminated `sqlite3.InterfaceError` under parallel workers |
+| **Factual Fallback** | 38-value canonical `Literal` enum + dynamic Oxigraph `entity_active_predicates()` + deterministic/LLM 2-hop SPARQL | Free-text relation strings matched via keyword list | Handles unseen verbs (`helmed`, `lensed`, `performed`), all 502 predicates, and 2-hop (`London` in `0.61 ms`) without regex whack-a-mole |
+| **Legal Document Format** | Deterministic PyMuPDF AST (`SQLite FTS5` + `1,116` cross-refs + `fp16` `bge-small-en-v1.5`) + cite-key score fusion | Blind 500-char `pypdf` chunks (`5,379` flat windows, `f32`) | **`10^25` preserved**, emb disk `15.76 → 1.48 MB` (**10.6×**), `R@1: 0.618 → 0.824`, `Cite EM: 1.000` |
+| **RAG Error Handling** | Separate `out is None` parse crash from `answerable=False`; `top_k=5`, `6000`-ch budget, curly-quote normalization | Treating parse errors as unanswerable & cascading Tier 1→3 | Eliminated `55–61 s` tail spikes, `19 → 0` clipped passages, stopped Tier-1→Tier-3 leaks |
+| **Recommender Scoring & Scope** | Empirical prior (`1.397`), `12,388×100` CF, genre purity, remake IDF disambig, `REC_DECAY_TURNS=2`, genre replacement | Prior `3.2/3.3` (>97th pct!), immortal stacked constraints | Eliminated *Gravity*-as-horror & stale Sofia Coppola hijacks; `24/24` + `10/10` multi-turn pass |
+| **Portability** | Multi-backend `LocalLLMClient` (`auto`: `oMLX`/OpenAI → `Ollama` → auto HuggingFace `transformers` → `offline`) + auto path discovery | Hardcoded Mac `oMLX` URL + absolute `/Users/...` paths | Runs out-of-the-box on any grader's Linux GPU, Mac, Windows, or UZH JupyterHub machine |
+
 ---
 
 ## 6. Adaptive Thinking ("System 1 vs. System 2")
@@ -269,58 +312,56 @@ Even after this redesign, be aware of real limitations:
 
 ## 9. How to Run Everything
 
-### Prerequisites
-1. Make sure **`oMLX`** is running on `http://localhost:8000/v1` with `Qwen3.5-9B-Claude-4.6-HighIQ-INSTRUCT-HERETIC-UNCENSORED-mlx-4Bit` loaded.
-2. `.env` already exists (gitignored). See [`.env.example`](.env.example) for tunable keys (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `REASONING_MODE`, `RAG_TOP_K`, `RAG_MAX_CONTEXT_CHARS`).
-3. Indexes in `build_cache/` are **already pre-built**. Only run `make build` if you swap PDFs or `graph.nt`.
+### Prerequisites & Portable Multi-Backend Setup (Works WITHOUT `oMLX`!)
+A grader or teammate on **any** machine (macOS, Linux CUDA GPU, Windows, UZH JupyterHub) can run the full agent in 2 commands — **both models are acquired automatically** when not already cached:
+1. **Embedding model (`BAAI/bge-small-en-v1.5`, 133 MB):** auto-downloads from HuggingFace on first `--setup` / `--build` / query and caches locally (repeat starts use `local_files_only=True` with zero network calls).
+2. **Local Open-Weight LLM (`LLM_BACKEND=auto`, default):** automatically selects the first available local backend (zero external hosted APIs!):
+   - **Option A — `oMLX` / `vLLM` / `LM Studio` / `llama-server` (`:8000`, fastest on Apple Silicon):** if running on `http://localhost:8000/v1`, connects lock-free (auto-picks loaded model if name differs).
+   - **Option B — `Ollama` (`:11434`):** if `ollama serve` is running locally, connects automatically (prefers `qwen*` models).
+   - **Option C — Zero-Server HuggingFace `transformers` (automatic fallback!):** if no local server is running, automatically downloads and runs **`Qwen/Qwen3.5-4B`** (GPU/MPS ≥16 GB RAM) or **`Qwen/Qwen3.5-2B`** (CPU/smaller RAM) via PyTorch. Override with `HF_LLM_MODEL=...` or legacy `ATAI_MODEL=...`.
+   - **Option D — Offline Mode (`--offline`):** deterministic KG/SPARQL + guardrails + recommender + extractive dense RAG with zero LLM calls.
+3. **Paths (`graph.nt`, `rag_docs/`):** auto-discovered across `./dataset/`, `./data/space_mounts/atai-hs26/dataset/`, `/files/data/space_mounts/...`, `/space-mounts/...`, `./rag_docs/`, `./additional_files/rag_docs/`, and `./old/additional_files/rag_docs/` (overridable via `DATASET_DIR` / `RAG_DOCS_DIR`).
+
+```bash
+# Fresh-machine one-time setup (install deps + download embedding model + build fast indexes)
+pip install -r requirements.txt
+cp .env.example .env                    # fill SPEAKEASY_USERNAME / SPEAKEASY_PASSWORD (and LLM_API_KEY if using oMLX)
+python main.py --setup                  # or `make setup`
+python main.py --setup --download-hf    # optional: also pre-download Qwen3.5 HF weights for zero-server use
+```
 
 ### Core Commands (run from project root)
 
 ```bash
-# 1. Verify oMLX connection & loaded model
+# 1. Verify active LLM backend, discovered paths & Speakeasy readiness
 make health
 
-# 2. Run all 19 automated unit, invariant & adversarial tests (~6s, offline)
+# 2. Run all 21 automated unit, Speakeasy, portable-LLM & adversarial tests (~7s, offline)
 make test
 
-# 3. Run full offline benchmark + legacy comparison (~8s)
+# 3. Run full 282-item MEGA benchmark + regenerate all 4 presentation PNGs (~7s offline)
+make eval-mega
+make eval-mega-live        # same 282 items against live local LLM (3 parallel workers)
+
+# 4. Run standard offline / live oMLX benchmark + legacy comparison
 make eval
-
-# 4. Run FULL LIVE oMLX benchmark (3 parallel workers, semantic router + adaptive CoT)
 make eval-live
-make eval-live-fast-route  # fast deterministic-first router + adaptive CoT
+make eval-adversarial-live # 56 single-turn adversarial + live CLI regression probes
 
-# 5. Compare thinking modes head-to-head on live oMLX (results logged to LEDGER.jsonl!)
-make eval-live-fast    # ROUTING_MODE=fast, REASONING_MODE=off (fastest)
-make eval-live-think   # ROUTING_MODE=semantic, REASONING_MODE=always (deepest reasoning)
+# 5. Interactive multi-turn chat in terminal
+make cli                   # auto backend (oMLX if running), semantic router + trace
+make cli-fast              # fast deterministic-first router
+make cli-think             # semantic router + CoT enabled on every RAG turn
+make cli-hf                # force in-process HuggingFace transformers backend (no server needed!)
 
-# 6. Interactive multi-turn chat in terminal (with route/topic/token/thinking trace)
-make cli               # default: semantic router (DB-grounded LLM-first)
-make cli-fast          # fast deterministic-first router
-make cli-think         # semantic router + CoT enabled on every RAG turn
+# 6. Run live on UZH Speakeasy evaluation server (https://speakeasy.ifi.uzh.ch)
+#    Credentials are loaded from gitignored .env (SPEAKEASY_HOST / SPEAKEASY_USERNAME / SPEAKEASY_PASSWORD)
+#    or passed via --username / --password / --host.
+make speakeasy
+# Note: bare `python main.py` also auto-starts Speakeasy when `speakeasypy` & credentials are configured!
 
-# 7. Ask a single question with full JSON trace
-.venv/bin/python main.py --ask "If an Annex III AI system would otherwise not be high-risk, when must it still be treated as high-risk?" --trace
-
-# 8. Ask with explicit reasoning mode or offline mode
-.venv/bin/python main.py --ask "What kinds of population data are compared to rare earths?" --reasoning always --trace
-.venv/bin/python main.py --offline --ask "Who directed 'Inceptoin'?" --trace
-
-# 9. Regenerate LangGraph Mermaid + PNG visualization
+# 7. Regenerate LangGraph Mermaid + PNG execution diagram
 make viz
-
-# 10. Rebuild offline indexes from scratch (only if documents/KG change)
-make build             # rebuild both Legal KB + Oxigraph KG
-make build-rag         # rebuild Legal KB only
-make build-kg          # rebuild Oxigraph KG only
-
-# 11. Re-run Stage 1 dataset EDA
-make eda
-
-# 12. (Later) Connect to Speakeasy evaluation server
-export SPEAKEASY_USERNAME="your_bot_user"
-export SPEAKEASY_PASSWORD="your_bot_password"
-.venv/bin/python main.py --speakeasy
 ```
 
 ### Inspecting Live Failures After `make eval-live`

@@ -1,87 +1,147 @@
 """Single unified entry point for the ATAI HS26 Legal + Movie LangGraph Agent.
 
+Compatible with UZH Speakeasy (`old/main.py` drop-in contract) AND portable across
+any machine without requiring oMLX:
+  - LLM backend auto-resolution (`--backend auto`, default):
+      1. Local OpenAI-compatible server (oMLX on Mac, vLLM, LM Studio, llama-server)
+      2. Local Ollama server (`http://localhost:11434/v1`)
+      3. Automatic HuggingFace download via PyTorch `transformers` (Qwen3.5-4B / 2B)
+      4. Graceful offline deterministic + extractive mode (`--offline`)
+  - Embedding model (`BAAI/bge-small-en-v1.5`, 133 MB) auto-downloads from HuggingFace
+    on first run and caches locally for zero-network startups thereafter.
+
 Examples:
-  Interactive CLI (live oMLX):      .venv/bin/python main.py --cli --trace
-  Interactive CLI (always think):   .venv/bin/python main.py --cli --reasoning always
-  Single question JSON trace:       .venv/bin/python main.py --ask "What is Article 51(2)?" --trace
-  Check local oMLX server:          .venv/bin/python main.py --health
-  Build all offline indexes:        .venv/bin/python main.py --build
-  Export LangGraph visualization:   .venv/bin/python main.py --visualize
+  First-time portable bootstrap:    python main.py --setup [--download-hf]
+  Run on UZH Speakeasy (env/.env):  python main.py --speakeasy
+  Interactive terminal chat:        python main.py --cli --trace
+  Force HuggingFace transformers:   python main.py --cli --backend transformers
+  Force Ollama:                     python main.py --cli --backend ollama
+  Single question JSON trace:       python main.py --ask "What is Article 51(2)?" --trace
+  Check active LLM backend health:  python main.py --health
+  Build offline KG + Legal indexes: python main.py --build
+  Export LangGraph diagram:         python main.py --visualize
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
-import os
 import sys
 
-from src.config import get_settings
+from src.config import get_settings, recommended_hf_llm_model
 from src.graph.agent import ConversationalAgent
 from src.kg.store import KGStore
+from src.llm_client import LocalLLMClient
 from src.rag.store import LegalKBStore
+from src.speakeasy_adapter import SpeakeasyBot
 
 
 def build_indexes(force: bool = False, with_dense: bool = True, rag_only: bool = False, kg_only: bool = False) -> None:
     s = get_settings()
     if not kg_only:
-        print("[build] Building Hierarchical Legal KB (SQLite FTS5 + float16 embeddings)...")
+        print(f"[build] Building Hierarchical Legal KB from {s.rag_docs_dir} (auto-downloads {s.embedding_model} if uncached)...")
         lstore = LegalKBStore(s.legal_db_path, s.legal_emb_path, embedding_model_name=s.embedding_model)
         lstats = lstore.ensure_ready(s.rag_docs_dir, with_dense=with_dense, force_rebuild=force)
         lstore.close()
         print("[build] Legal KB:", json.dumps(lstats, indent=2))
     if not rag_only:
-        print("[build] Building Oxigraph KG + SQLite FTS5 + dense CF matrix...")
+        print(f"[build] Building Oxigraph KG + SQLite FTS5 + dense CF matrix from {s.dataset_dir}...")
         kstore = KGStore(s.oxigraph_dir, s.kg_sqlite_path, s.cf_npz_path, s.kg_manifest_path)
         kstats = kstore.ensure_ready(s.dataset_dir, force_rebuild=force)
         kstore.close()
         print("[build] KG Store:", json.dumps(kstats, indent=2))
 
 
-def run_speakeasy(agent: ConversationalAgent) -> None:
-    """Thin adapter for live Speakeasy deployment (reads SPEAKEASY_* env vars)."""
-    from speakeasypy import Chatroom, EventType, Speakeasy, get_logger
+def run_setup(download_hf: bool = False, hf_model: str = "", force_build: bool = False) -> None:
+    """One-command grader/machine bootstrap: models + pre-built offline indexes."""
+    s = get_settings()
+    print("[setup] Checking discovered paths:")
+    print(f"  dataset_dir  : {s.dataset_dir} (graph.nt={'OK' if (s.dataset_dir / 'graph.nt').exists() else 'MISSING'})")
+    print(f"  rag_docs_dir : {s.rag_docs_dir} (primary_doc.pdf={'OK' if (s.rag_docs_dir / 'primary_doc.pdf').exists() else 'MISSING'})")
+    print(f"  cache_dir    : {s.cache_dir}")
 
-    host = os.environ.get("SPEAKEASY_HOST", "https://speakeasy.ifi.uzh.ch")
-    user = os.environ["SPEAKEASY_USERNAME"]
-    pwd = os.environ["SPEAKEASY_PASSWORD"]
-    logger = get_logger("atai_agent")
+    # 1. Build offline Legal KB (auto-downloads BAAI/bge-small-en-v1.5) & Oxigraph KG
+    build_indexes(force=force_build, with_dense=True)
 
-    def on_message(message: str, room: Chatroom):
-        try:
-            res = agent.respond(message, room_id=room.room_id)
-            room.post_messages(res.reply)
-            logger.info(f"[{res.route}] room={room.room_id} {res.total_ms:.0f}ms llm={res.llm_calls} think={res.used_thinking}")
-        except Exception:
-            logger.exception(f"Room {room.room_id} failed")
-            room.post_messages("Sorry, an unexpected error occurred while processing your message.")
+    # 2. Check available local LLM backend
+    target_hf = (hf_model or s.hf_llm_model or recommended_hf_llm_model()).strip()
+    cli = LocalLLMClient(
+        base_url=s.llm_base_url,
+        api_key=s.llm_api_key,
+        model=s.llm_model,
+        backend="auto",
+        ollama_base_url=s.ollama_base_url,
+        ollama_model=s.ollama_model,
+        hf_model=target_hf,
+    )
+    print(f"[setup] Auto-detected LLM backend: {cli.describe()} ({cli.backend_info})")
 
-    se = Speakeasy(host=host, username=user, password=pwd, logger=logger)
-    se.login()
-    se.register_callback(on_message, EventType.MESSAGE)
-    se.start_listening()
+    # 3. Optionally pre-download the open-weight HuggingFace model for zero-server execution
+    if download_hf:
+        print(f"[setup] Pre-downloading HuggingFace open-weight model '{target_hf}' (one-time)...")
+        local_dir = cli.download_hf_model()
+        print(f"[setup] Cached HuggingFace model at: {local_dir}")
+    elif cli.active_backend == "transformers":
+        print(
+            f"[setup] Note: No local oMLX/Ollama server detected. On first query, '{target_hf}' will "
+            "auto-download via HuggingFace transformers (or run `python main.py --setup --download-hf` now)."
+        )
+    print("[setup] Ready! Run `python main.py --cli --trace` or `python main.py --speakeasy`.")
+
+
+def run_speakeasy(
+    agent: ConversationalAgent,
+    host: str = "",
+    username: str = "",
+    password: str = "",
+) -> None:
+    s = agent.settings
+    bot = SpeakeasyBot(
+        agent=agent,
+        host=host or s.speakeasy_host,
+        username=username or s.speakeasy_username,
+        password=password or s.speakeasy_password,
+    )
+    bot.listen()
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="ATAI HS26 Legal + Movie LangGraph Agent")
     ap.add_argument("--cli", action="store_true", help="Interactive multi-turn terminal chat.")
+    ap.add_argument("--speakeasy", action="store_true", help="Connect to UZH Speakeasy server (reads SPEAKEASY_* env/.env).")
+    ap.add_argument("--host", type=str, default="", help="Override Speakeasy host URL.")
+    ap.add_argument("--username", type=str, default="", help="Override Speakeasy bot username.")
+    ap.add_argument("--password", type=str, default="", help="Override Speakeasy bot password.")
     ap.add_argument("--ask", type=str, default=None, help="Answer a single message and exit.")
     ap.add_argument("--room", type=str, default="cli", help="Room/thread ID for checkpointed state.")
-    ap.add_argument("--offline", action="store_true", help="Run without calling oMLX (deterministic + extractive).")
+    ap.add_argument("--offline", action="store_true", help="Run without LLM calls (deterministic + extractive).")
+    ap.add_argument(
+        "--backend",
+        choices=("auto", "openai", "ollama", "transformers", "offline"),
+        default=None,
+        help="Local LLM backend (default: auto -> oMLX/OpenAI -> Ollama -> HF transformers -> offline).",
+    )
+    ap.add_argument("--hf-model", type=str, default="", help="Override HuggingFace model ID for transformers backend.")
     ap.add_argument("--reasoning", choices=("off", "auto", "always"), default=None, help="Adaptive CoT mode for RAG (default: auto).")
-    ap.add_argument("--routing", choices=("semantic", "fast"), default=None, help="Router mode: semantic (DB-grounded LLM-first, default) or fast (deterministic-first).")
+    ap.add_argument("--routing", choices=("semantic", "fast"), default=None, help="Router mode: semantic (LLM-first) or fast (deterministic-first).")
     ap.add_argument("--no-tags", action="store_true", help="Disable [FACTUAL]/[REC.]/[RAG]/[GUARDRAILS] prefix tags.")
-    ap.add_argument("--parallel-rag", action="store_true", help="Split RAG evidence extraction across 2 parallel oMLX calls.")
+    ap.add_argument("--parallel-rag", action="store_true", help="Split RAG evidence extraction across 2 parallel LLM calls.")
     ap.add_argument("--trace", action="store_true", help="Print latency/token/citation telemetry per turn.")
-    ap.add_argument("--health", action="store_true", help="Check local oMLX server health and exit.")
+    ap.add_argument("--health", action="store_true", help="Check active local LLM backend health and exit.")
+    ap.add_argument("--setup", action="store_true", help="Bootstrap indexes & verify/download models on a fresh machine.")
+    ap.add_argument("--download-hf", action="store_true", help="With --setup, pre-download HuggingFace open-weight LLM weights.")
     ap.add_argument("--visualize", action="store_true", help="Export compiled LangGraph Mermaid + PNG diagram and exit.")
     ap.add_argument("--build", action="store_true", help="Build offline Legal KB & Oxigraph KG stores.")
     ap.add_argument("--rag-only", action="store_true", help="With --build, rebuild only Legal KB.")
     ap.add_argument("--kg-only", action="store_true", help="With --build, rebuild only KG Store.")
-    ap.add_argument("--force", action="store_true", help="With --build, force rebuild even if cache matches.")
+    ap.add_argument("--force", action="store_true", help="With --build/--setup, force rebuild even if cache matches.")
     ap.add_argument("--no-dense", action="store_true", help="With --build, skip dense embeddings.")
-    ap.add_argument("--speakeasy", action="store_true", help="Connect to Speakeasy server (reads SPEAKEASY_* env vars).")
-    args = ap.parse_args()
+    args, _ = ap.parse_known_args()
+
+    if args.setup:
+        run_setup(download_hf=args.download_hf, hf_model=args.hf_model, force_build=args.force)
+        return
 
     if args.build:
         build_indexes(force=args.force, with_dense=not args.no_dense, rag_only=args.rag_only, kg_only=args.kg_only)
@@ -95,19 +155,40 @@ def main() -> None:
         return
 
     if args.health:
-        from src.llm_client import OMLXClient
-
         s = get_settings()
-        cli = OMLXClient(s.llm_base_url, s.llm_api_key, s.llm_model, s.llm_timeout_s)
+        cli = LocalLLMClient(
+            base_url=s.llm_base_url,
+            api_key=s.llm_api_key,
+            model=s.llm_model,
+            timeout_s=s.llm_timeout_s,
+            backend=(args.backend or s.llm_backend),
+            ollama_base_url=s.ollama_base_url,
+            ollama_model=s.ollama_model,
+            hf_model=(args.hf_model or s.hf_llm_model),
+        )
         ok, models, info = cli.health_check()
-        print(json.dumps({"ok": ok, "base_url": s.llm_base_url, "configured_model": s.llm_model, "models": models, "info": info}, indent=2))
+        print(json.dumps({
+            "ok": ok,
+            "active_backend": cli.active_backend,
+            "active_model": cli.model,
+            "base_url": cli.base_url if cli.active_backend in ("openai", "ollama") else "in-process",
+            "models": models,
+            "info": info,
+            "dataset_dir": str(s.dataset_dir),
+            "rag_docs_dir": str(s.rag_docs_dir),
+            "speakeasypy_installed": importlib.util.find_spec("speakeasypy") is not None,
+            "speakeasy_configured": bool(s.speakeasy_username and s.speakeasy_password),
+        }, indent=2))
         sys.exit(0 if ok else 1)
 
+    backend_choice = "offline" if args.offline else args.backend
     agent = ConversationalAgent(
         enable_llm=not args.offline,
         enable_tags=not args.no_tags,
         reasoning_mode=args.reasoning,
         routing_mode=args.routing,
+        llm_backend=backend_choice,
+        hf_llm_model=args.hf_model or None,
         parallel_rag_extract=args.parallel_rag,
     )
     try:
@@ -118,6 +199,7 @@ def main() -> None:
                 print(json.dumps({
                     "route": res.route,
                     "routing_mode": res.routing_mode,
+                    "backend": agent.llm.describe(),
                     "topic_action": res.topic_action,
                     "safety_labels": res.safety_labels,
                     "tier_used": res.tier_used,
@@ -135,11 +217,20 @@ def main() -> None:
                 }, indent=2))
             return
 
-        if args.speakeasy:
-            run_speakeasy(agent)
+        # Match legacy `old/main.py`: bare `python main.py` launches Speakeasy if installed & configured, else CLI!
+        s = agent.settings
+        has_se_creds = bool((args.username or s.speakeasy_username) and (args.password or s.speakeasy_password))
+        has_se_pkg = importlib.util.find_spec("speakeasypy") is not None
+        if args.speakeasy or (not args.cli and has_se_creds and has_se_pkg):
+            run_speakeasy(agent, host=args.host, username=args.username, password=args.password)
             return
 
-        mode_str = "offline" if args.offline else f"live oMLX | routing={agent.routing_mode} | reasoning={agent.reasoning_mode}"
+        if not args.cli and not has_se_pkg:
+            print("[info] `speakeasypy` not installed — launching interactive CLI (pass --speakeasy after installing).")
+        elif not args.cli and not has_se_creds:
+            print("[info] SPEAKEASY_USERNAME/PASSWORD not set in .env — launching interactive CLI.")
+
+        mode_str = f"{agent.llm.describe()} | routing={agent.routing_mode} | reasoning={agent.reasoning_mode}"
         print(f"Agent ready in {agent.startup_timings_s['total_startup']:.2f}s ({mode_str}).")
         print("Commands: /clear (reset room), /trace (toggle telemetry), /quit")
         show_trace = args.trace
