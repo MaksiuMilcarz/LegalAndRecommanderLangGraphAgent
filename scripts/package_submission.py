@@ -10,10 +10,11 @@ Output layout (`submission/`):
   ├── langgraph_execution_flow.png   # Annotated high-resolution LangGraph 1.2 execution diagram
   └── additional_files/
       ├── src/                       # Runtime modules ONLY (no tests/, no eval/, no eda/, no old/)
+      ├── dataset/                   # graph.nt + 4 CSVs (380 MB, truly standalone; optional --no-dataset)
       └── rag_docs/                  # primary_doc.pdf, fallback_doc.pdf, script.pdf (optional --no-docs)
 
 Usage:
-  .venv/bin/python scripts/package_submission.py [--zip] [--no-script]
+  .venv/bin/python scripts/package_submission.py [--zip] [--no-dataset] [--no-script]
 """
 
 from __future__ import annotations
@@ -58,8 +59,13 @@ _BASE = Path(__file__).resolve().parent
 _ADD = _BASE / "additional_files"
 if str(_ADD) not in sys.path:
     sys.path.insert(0, str(_ADD))
+from dotenv import load_dotenv as _load_env
+_load_env(_BASE / ".env", override=False)
+
 os.environ.setdefault("BUILD_CACHE_DIR", str(_BASE / "build_cache"))
 os.environ.setdefault("ARTIFACTS_DIR", str(_BASE / "artifacts"))
+if (_ADD / "dataset" / "graph.nt").exists():
+    os.environ.setdefault("DATASET_DIR", str(_ADD / "dataset"))
 if (_ADD / "rag_docs" / "primary_doc.pdf").exists():
     os.environ.setdefault("RAG_DOCS_DIR", str(_ADD / "rag_docs"))
 
@@ -80,6 +86,7 @@ submission/
 ├── langgraph_execution_flow.png   # Annotated LangGraph 1.2 execution flow diagram
 ├── additional_files/
 │   ├── src/                       # Runtime LangGraph, Guardrails, KG/SPARQL, Recommender & Legal RAG code
+│   ├── dataset/                   # Self-contained KG & ratings data (graph.nt + 4 CSVs, 380 MB)
 │   └── rag_docs/                  # primary_doc.pdf (EU AI Act), fallback_doc.pdf (Magnifica Humanitas), script.pdf
 ├── report.pdf                     # (Add before final OLAT upload)
 └── presentation.pdf               # (Add before final OLAT upload)
@@ -124,11 +131,36 @@ def _ignore_junk(_dir: str, names: list[str]) -> set[str]:
     return {n for n in names if n in ("__pycache__", ".DS_Store") or n.endswith((".pyc", ".pyo"))}
 
 
-def build_bundle(out_dir: Path, include_docs: bool = True, include_script: bool = True, make_zip: bool = False) -> Path:
+DATASET_FILES = (
+    "graph.nt",
+    "item_ratings.csv",
+    "plots.csv",
+    "user_comments.csv",
+    "user_ratings.csv",
+)
+PRESERVE_USER_FILES = (".env", "report.pdf", "presentation.pdf")
+
+
+def build_bundle(
+    out_dir: Path,
+    include_docs: bool = True,
+    include_script: bool = True,
+    include_dataset: bool = True,
+    make_zip: bool = False,
+    include_env_in_zip: bool = False,
+) -> Path:
+    # Preserve user-placed files (.env, report.pdf, presentation.pdf) across rebuilds
+    preserved: dict[str, bytes] = {}
     if out_dir.exists():
+        for name in PRESERVE_USER_FILES:
+            fp = out_dir / name
+            if fp.is_file():
+                preserved[name] = fp.read_bytes()
         shutil.rmtree(out_dir)
     add_src = out_dir / "additional_files" / "src"
     add_src.mkdir(parents=True, exist_ok=True)
+    for name, raw in preserved.items():
+        (out_dir / name).write_bytes(raw)
 
     # Copy ONLY runtime Python modules (zero tests, zero eval scripts, zero EDA, zero secrets)
     for fname in RUNTIME_SRC_FILES:
@@ -146,12 +178,7 @@ def build_bundle(out_dir: Path, include_docs: bool = True, include_script: bool 
     body_start = orig_main.find("from __future__ import annotations")
     main_body = orig_main[body_start:] if body_start != -1 else orig_main
     main_body = main_body.replace("from __future__ import annotations\n", "", 1)
-    # Fix config ROOT_DIR awareness by stripping double dotenv mismatch? config.py already uses load_dotenv; also load bundle .env!
-    env_load_snippet = (
-        "from dotenv import load_dotenv as _load_env\n"
-        "_load_env(_BASE / '.env', override=False)\n\n"
-    )
-    (out_dir / "main.py").write_text(SUBMISSION_MAIN_SHIM + env_load_snippet + main_body, encoding="utf-8")
+    (out_dir / "main.py").write_text(SUBMISSION_MAIN_SHIM + main_body, encoding="utf-8")
 
     # Copy requirements.txt, .env.example (NEVER real .env!), README.md, explaination.md, LangGraph PNG
     shutil.copy2(ROOT / "requirements.txt", out_dir / "requirements.txt")
@@ -186,13 +213,23 @@ def build_bundle(out_dir: Path, include_docs: bool = True, include_script: bool 
             if p.exists():
                 shutil.copy2(p, rag_dst / pdf)
 
+    # Copy raw KG dataset files if requested (truly self-contained copy-and-paste folder)
+    if include_dataset:
+        ds_src = ROOT / "data" / "space_mounts" / "atai-hs26" / "dataset"
+        ds_dst = out_dir / "additional_files" / "dataset"
+        ds_dst.mkdir(parents=True, exist_ok=True)
+        for fname in DATASET_FILES:
+            p = ds_src / fname
+            if p.exists():
+                shutil.copy2(p, ds_dst / fname)
+
     if make_zip:
         zpath = out_dir.with_suffix(".zip")
         if zpath.exists():
             zpath.unlink()
         with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for fp in sorted(out_dir.rglob("*")):
-                if fp.is_file() and fp.name != ".env":
+                if fp.is_file() and (include_env_in_zip or fp.name != ".env"):
                     zf.write(fp, fp.relative_to(out_dir.parent))
         return zpath
     return out_dir
@@ -202,11 +239,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Package clean test-free OLAT submission bundle.")
     ap.add_argument("--out", type=Path, default=ROOT / "submission", help="Target output directory.")
     ap.add_argument("--no-docs", action="store_true", help="Skip copying rag_docs PDFs.")
-    ap.add_argument("--no-script", action="store_true", help="Skip copying 135 MB script.pdf.")
+    ap.add_argument("--no-script", action="store_true", help="Skip copying 135 MiB script.pdf.")
+    ap.add_argument("--no-dataset", action="store_true", help="Skip copying 380 MB graph.nt + CSVs.")
     ap.add_argument("--zip", action="store_true", help="Also write submission.zip.")
+    ap.add_argument("--include-env-in-zip", action="store_true", help="Include submission/.env inside submission.zip.")
     args = ap.parse_args()
 
-    res = build_bundle(args.out, include_docs=not args.no_docs, include_script=not args.no_script, make_zip=args.zip)
+    res = build_bundle(
+        args.out,
+        include_docs=not args.no_docs,
+        include_script=not args.no_script,
+        include_dataset=not args.no_dataset,
+        make_zip=args.zip,
+        include_env_in_zip=args.include_env_in_zip,
+    )
     py_count = sum(1 for _ in (args.out / "additional_files" / "src").rglob("*.py"))
     tot_mb = sum(p.stat().st_size for p in args.out.rglob("*") if p.is_file()) / (1024 * 1024)
     print(f"[package] Built clean submission bundle: {args.out} ({py_count} runtime .py files, {tot_mb:.2f} MB)")
