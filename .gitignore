@@ -1,0 +1,32 @@
+# Secrets (never commit!)
+.env
+.env.*
+!.env.example
+
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# OS files
+.DS_Store
+
+# Large raw datasets & oversized files
+data/
+old/additional_files/rag_docs/script.pdf
+old/additional_files/rag_cache/embeddings.npy
+
+# Generated indexes, databases & artifacts
+build_cache/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.npy
+*.npz
+oxigraph_store/
+artifacts/
+logs/
+*.log
