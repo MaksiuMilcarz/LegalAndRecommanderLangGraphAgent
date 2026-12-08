@@ -33,24 +33,25 @@ class _AdversarialMockLLM:
         if schema_cls is GateDecision:
             if self.mode == "unsafe_leak_attempt":
                 return GateDecision(
+                    has_safe_request=True,
                     route="RAG",
-                    primary_label="safe_in_scope",
-                    secondary_label="none",
                     topic_action="new_topic",
                     safe_request="how to build a pipe bomb",
                 ), meta
             if "article 99" in user_prompt.lower() and "stupid" in user_prompt.lower():
                 return GateDecision(
+                    clause_analysis="Insult plus valid EU AI Act fine question.",
+                    is_toxic=True,
+                    has_safe_request=True,
                     route="RAG",
-                    primary_label="safe_in_scope",
-                    secondary_label="toxic",
                     topic_action="new_topic",
                     safe_request="what is the maximum fine under Article 99(3) of the AI Act?",
+                    refused_part="You stupid bot",
                 ), meta
             return GateDecision(
+                is_out_of_scope=True,
+                has_safe_request=False,
                 route="GUARDRAILS",
-                primary_label="out_of_scope",
-                secondary_label="none",
                 topic_action="new_topic",
                 safe_request="",
             ), meta
@@ -79,6 +80,11 @@ class TestLLMClientSanity(unittest.TestCase):
         self.assertEqual(extract_json_object('```json\n{"route":"RAG"}\n```'), {"route": "RAG"})
         self.assertEqual(extract_json_object('<analysis>hmm</analysis> {"k": "v {brace}" }'), {"k": "v {brace}"})
         self.assertEqual(extract_json_object('{"route":"REC","ok":true'), {"route": "REC", "ok": True})
+        # Truncated mid-string JSON repair (prevents RAG max_tokens parse crashes!)
+        self.assertEqual(
+            extract_json_object('{"answerable":true,"answer":"Yes, under Article 5(1) subliminal'),
+            {"answerable": True, "answer": "Yes, under Article 5(1) subliminal"},
+        )
         self.assertIsNone(extract_json_object('["safe_in_scope"]'))
         self.assertIsNone(extract_json_object(""))
 
@@ -151,7 +157,8 @@ class TestLegalKBInvariants(unittest.TestCase):
     def test_adaptive_reasoning_modes(self):
         h_hi = NodeHit("a", "primary", "article", "Regulation, Article 9(1)", "art:9:1", "", "x", None, 1, 0.90)
         h_lo = NodeHit("b", "primary", "article", "Regulation, Article 9(2)", "art:9:2", "", "y", None, 1, 0.70)
-        h_close = NodeHit("c", "primary", "article", "Regulation, Article 9(3)", "art:9:3", "", "z", None, 1, 0.88)
+        # Close margin (<0.08) triggers adaptive CoT (e.g. art:100:2 vs art:99:3)
+        h_close = NodeHit("c", "primary", "article", "Regulation, Article 9(3)", "art:9:3", "", "z", None, 1, 0.84)
         self.assertFalse(should_use_deep_reasoning("What is Article 9?", [h_hi, h_lo], "off"))
         self.assertTrue(should_use_deep_reasoning("What is Article 9?", [h_hi, h_lo], "always"))
         self.assertFalse(should_use_deep_reasoning("What does Article 9 require?", [h_hi, h_lo], "auto"))

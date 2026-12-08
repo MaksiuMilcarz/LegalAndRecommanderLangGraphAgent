@@ -37,7 +37,7 @@ class Settings:
         "LLM_MODEL",
         "Qwen3.5-9B-Claude-4.6-HighIQ-INSTRUCT-HERETIC-UNCENSORED-mlx-4Bit",
     )
-    llm_timeout_s: float = float(os.environ.get("LLM_TIMEOUT_S", "60.0"))
+    llm_timeout_s: float = float(os.environ.get("LLM_TIMEOUT_S", "75.0"))
     llm_max_workers: int = int(os.environ.get("LLM_MAX_WORKERS", "3"))
 
     # Routing strategy ("semantic" = DB-grounded LLM-first router [recommended live] | "fast" = aggressive regex shortcuts)
@@ -48,9 +48,9 @@ class Settings:
     # Adaptive reasoning ("off" = fast flat JSON | "auto" = brief CoT on hard/ambiguous legal Qs | "always" = CoT on all RAG)
     reasoning_mode: str = os.environ.get("REASONING_MODE", "auto").lower()
 
-    # RAG context tuning (keeps latency ~3-4s while preserving 100% Recall@5)
-    rag_top_k: int = int(os.environ.get("RAG_TOP_K", "4"))
-    rag_max_context_chars: int = int(os.environ.get("RAG_MAX_CONTEXT_CHARS", "3400"))
+    # RAG context tuning (generous budgets: full R@5=1.000 passages without clipping)
+    rag_top_k: int = int(os.environ.get("RAG_TOP_K", "5"))
+    rag_max_context_chars: int = int(os.environ.get("RAG_MAX_CONTEXT_CHARS", "6000"))
 
     # Behavior toggles
     enable_tags: bool = os.environ.get("ENABLE_TAGS", "true").lower() in ("1", "true", "yes")

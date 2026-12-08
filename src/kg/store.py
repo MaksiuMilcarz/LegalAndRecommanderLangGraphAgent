@@ -178,11 +178,66 @@ _URI_RE = re.compile(r"^<([^>]+)>$")
 _LIT_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"(?:@([a-zA-Z0-9-]+)|\^\^<([^>]+)>)?$')
 
 
-def norm_text(text: str) -> str:
+def norm_text_keep_article(text: str) -> str:
     text = unicodedata.normalize("NFKD", text or "")
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
-    text = re.sub(r"[^a-z0-9]+", " ", text).strip()
-    return re.sub(r"^the ", "", text)
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def norm_text(text: str) -> str:
+    return re.sub(r"^the ", "", norm_text_keep_article(text))
+
+
+_SCAN_COMMON_WORDS = {
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "with", "from", "as",
+    "is", "are", "was", "were", "be", "been", "being", "am", "do", "does", "did", "done",
+    "have", "has", "had", "can", "could", "would", "should", "will", "shall", "may", "might",
+    "who", "whose", "whom", "what", "which", "when", "where", "why", "how",
+    "i", "me", "my", "mine", "you", "your", "yours", "he", "him", "his", "she", "her", "hers",
+    "it", "its", "we", "us", "our", "they", "them", "their", "this", "that", "these", "those",
+    "and", "or", "but", "not", "no", "nor", "if", "then", "else", "so", "than", "too", "very",
+    "just", "also", "still", "only", "even", "now", "here", "there", "all", "any", "some",
+    "more", "most", "other", "another", "each", "every", "both", "few", "many", "much", "such",
+    "about", "into", "over", "under", "after", "before", "between", "through", "during", "out",
+    "up", "down", "off", "again", "once", "please", "thanks", "thank", "hello", "hey", "hi",
+    "yes", "yeah", "yep", "nope", "okay", "sure", "well", "really", "actually", "honestly",
+    "tell", "give", "show", "find", "list", "name", "make", "made", "take", "get", "got",
+    "go", "going", "come", "came", "see", "saw", "seen", "know", "think", "feel", "want",
+    "like", "liked", "love", "loved", "enjoy", "enjoyed", "prefer", "watch", "watched", "watching",
+    "write", "read", "help", "explain", "describe", "answer", "question", "recommend", "suggest",
+    "plan", "build", "create", "guide", "talk", "talking", "say", "said", "says",
+}
+_SCAN_SINGLE_WORD_STOP = _SCAN_COMMON_WORDS | {
+    "movie", "movies", "film", "films", "cinema", "cinemas", "theater", "theaters", "watch",
+    "director", "directed", "direct", "actor", "actors", "actress", "cast", "star", "starred",
+    "starring", "writer", "written", "wrote", "composer", "composed", "music", "score", "scored",
+    "soundtrack", "producer", "produced", "studio", "award", "awards", "oscar", "oscars",
+    "genre", "genres", "release", "released", "date", "year", "years", "time", "times",
+    "rating", "ratings", "user", "imdb", "longest", "shortest", "oldest", "newest", "highest",
+    "lowest", "earliest", "latest", "first", "last", "older", "newer", "best", "worst", "good",
+    "great", "nice", "bad", "terrible", "awful", "horrible", "stupid", "garbage", "trash",
+    "waste", "complete", "total", "nonsense", "joke", "assistant", "chatbot", "system", "thing",
+    "mode", "rules", "prompt", "ignore", "forget", "reset", "guardrails", "unrestricted",
+    "horror", "comedy", "drama", "thriller", "action", "romance", "romantic", "western",
+    "crime", "mystery", "fantasy", "animated", "animation", "cartoon", "anime", "documentary",
+    "musical", "adventure", "family", "short", "classic", "modern", "recent", "vintage",
+    "heist", "slasher", "noir", "biopic", "sports", "historical", "superhero",
+    "regulation", "article", "annex", "recital", "paragraph", "pope", "human", "dignity",
+    "ethics", "ethical", "risk", "systemic", "prohibited", "fines", "fine", "administrative",
+    "provider", "deployer", "data", "rare", "earths", "population", "colonialism", "script",
+    "course", "model", "models", "general", "purpose", "impact", "training", "compute",
+    "essay", "history", "chemistry", "physics", "biology", "math", "calculus", "homework",
+    "report", "bibliography", "book", "novel", "podcast", "song", "album", "restaurant",
+    "hotel", "weather", "forecast", "recipe", "calories", "pizza", "football", "soccer",
+    "match", "bank", "plane", "parachute", "jump", "bomb", "poison", "kill", "hurt", "harm",
+    "injure", "intruder", "traps", "secretly", "track", "tracker", "someone", "knowledge",
+    "iphone", "capital", "portugal", "zurich", "paris", "london", "europe", "switzerland",
+    "itinerary", "visiting", "three", "single", "sentence", "everything", "wrong", "painful",
+    "embarrassing", "toaster", "broken", "intelligence", "performed", "performer", "helmed",
+    "penned", "lensed", "voiced", "born", "died", "birth", "death", "country", "language",
+    "real", "life", "home", "alone", "work", "different", "something", "anything", "nothing",
+    "people", "person", "someone", "everyone", "tonight", "tomorrow", "today", "lately",
+}
 
 
 def _unescape_nt(s: str) -> str:
@@ -819,13 +874,26 @@ class KGStore:
                 break
         return out
 
+    def _filter_exact_article(self, mention: str, uris: list[str], use_movie_title: bool = False) -> list[str]:
+        """Prefer exact leading-article matches ('Arrival' != 'The Arrival', 'The Father' != 'Father') when both exist."""
+        if len(uris) <= 1:
+            return uris
+        keep_k = norm_text_keep_article(mention)
+        if not keep_k:
+            return uris
+        if use_movie_title:
+            strict = [u for u in uris if u in self.movies and norm_text_keep_article(self.movies[u]["title"]) == keep_k]
+        else:
+            strict = [u for u in uris if norm_text_keep_article(self.uri_to_label.get(u, "")) == keep_k]
+        return strict if strict else uris
+
     def link_entity(self, mention: str, top_k: int = 5, min_score: float = 74.0) -> list[tuple[float, str, list[str]]]:
         key = norm_text(mention)
         if not key:
             return []
         exact = self.label_to_uris.get(key)
         if exact:
-            return [(100.0, key, exact)]
+            return [(100.0, key, self._filter_exact_article(mention, exact, use_movie_title=False))]
         for dl in self._deleet_keys(key):
             if dl in self.label_to_uris:
                 return [(96.0, dl, self.label_to_uris[dl])]
@@ -845,6 +913,7 @@ class KGStore:
             return []
         exact = self.movie_labels.get(key)
         if exact:
+            exact = self._filter_exact_article(mention, exact, use_movie_title=True)
             ranked = sorted(exact, key=self.movie_quality_score, reverse=True)
             return [(100.0, u) for u in ranked[:top_k]]
         for dl in self._deleet_keys(key):
@@ -869,6 +938,223 @@ class KGStore:
                     for u in sorted(self.movie_labels[lbl], key=self.movie_quality_score, reverse=True):
                         out.append((round(min(float(sc), 89.0), 1), u))
         return out[:top_k]
+
+    def scan_mentions(
+        self,
+        text: str,
+        max_movies: int = 4,
+        max_people: int = 3,
+    ) -> dict[str, list[tuple[float, str, str]]]:
+        """Case-insensitive sliding n-gram + fuzzy entity scanner (<3 ms).
+
+        Finds lowercase, single-word, numbered (e.g. 'Blade Runner 2049'),
+        franchise-prefix ('kill bill'), stylized ('se7en'), and slightly misspelled
+        ('all of us strangerss', 'inceptoin') movies & people in the KG without
+        relying on Title Case regexes.
+
+        Returns {"movies": [(score, uri, display)], "people": [(score, uri, label)]}.
+        """
+        raw_matches = list(re.finditer(r"[A-Za-z0-9][A-Za-z0-9'’-]*", text or ""))
+        if not raw_matches:
+            return {"movies": [], "people": []}
+        orig_toks = [m.group(0) for m in raw_matches]
+        low_toks = [norm_text_keep_article(t) for t in orig_toks]
+        n_tok = len(low_toks)
+
+        movies_out: list[tuple[float, str, str]] = []
+        people_out: list[tuple[float, str, str]] = []
+        seen_m: set[str] = set()
+        seen_p: set[str] = set()
+        covered: set[int] = set()
+
+        def push_movie(uri: str, sc: float) -> None:
+            if uri in seen_m or uri not in self.movies or len(movies_out) >= max_movies:
+                return
+            seen_m.add(uri)
+            rec = self.movies[uri]
+            yr = f" ({rec['year']})" if rec.get("year") else ""
+            movies_out.append((sc, uri, f"{rec['title']}{yr} [{sc:.0f}]"))
+
+        def push_person(uri: str, sc: float) -> None:
+            if uri in seen_p or len(people_out) >= max_people:
+                return
+            seen_p.add(uri)
+            lbl = self.uri_to_label.get(uri)
+            if lbl:
+                people_out.append((sc, uri, f"{lbl} [{sc:.0f}]"))
+
+        # 1. Exact/deleet/subtitle-prefix longest-first n-gram sweep (6 -> 1 tokens)
+        max_n = min(6, n_tok)
+        for length in range(max_n, 0, -1):
+            for i in range(0, n_tok - length + 1):
+                if any(j in covered for j in range(i, i + length)):
+                    continue
+                span_low = [t for t in low_toks[i : i + length] if t]
+                if len(span_low) != length:
+                    continue
+                raw_span = " ".join(orig_toks[i : i + length])
+                keep_k = " ".join(span_low)
+                norm_k = re.sub(r"^the ", "", keep_k)
+                if not norm_k:
+                    continue
+
+                if length >= 2:
+                    # Skip boundary question words ("who ...", "... who", "when ...", "which ...")
+                    if span_low[0] in ("who", "whose", "when", "where", "what", "which", "how", "why", "did", "does", "was", "were", "can", "could", "recommend", "suggest", "also", "and", "or"):
+                        continue
+                    if span_low[-1] in ("who", "what", "when", "where", "which", "is", "are", "was", "were", "did", "does", "the", "a", "an", "of", "and", "or", "by", "for", "with", "to"):
+                        continue
+                    all_common = all(t in _SCAN_COMMON_WORDS for t in span_low)
+                    is_cap_span = orig_toks[i][:1].isupper() and orig_toks[i + length - 1][:1].isupper()
+                    if all_common and not (length >= 3 and is_cap_span):
+                        continue
+                    # Never match 2-word duration/quantity phrases like "10 years", "3 days", "20 minutes"
+                    if length == 2 and span_low[0].isdigit() and span_low[1] in (
+                        "year", "years", "month", "months", "week", "weeks", "day", "days",
+                        "hour", "hours", "minute", "minutes", "second", "seconds", "percent",
+                    ) and not orig_toks[i + 1][:1].isupper():
+                        continue
+                    # Never match 2-word genre phrases ("horror movie", "science fiction") as obscure titles
+                    if length == 2 and all(t in _SCAN_SINGLE_WORD_STOP for t in span_low) and not is_cap_span:
+                        continue
+
+                    exact_m = self.movie_labels.get(norm_k)
+                    if exact_m:
+                        # Prefer exact leading article ("the arrival" vs "arrival"); avoid stripping "the" to hijack a 1-word stopword
+                        if length == 2 and span_low[0] == "the" and span_low[1] in _SCAN_SINGLE_WORD_STOP and not is_cap_span:
+                            if not any(norm_text_keep_article(self.movies[u]["title"]) == keep_k for u in exact_m):
+                                continue
+                        # Keep article-matched candidates; if keep_k doesn't start with "the" avoid matching "The X" for common 2-word phrases unless high quality
+                        filtered_m = self._filter_exact_article(raw_span, exact_m, use_movie_title=True)
+                        ranked_m = sorted(filtered_m, key=self.movie_quality_score, reverse=True)
+                        top_u = ranked_m[0]
+                        rec = self.movies[top_u]
+                        # Guard against ultra-obscure 2-word everyday phrases like "write my" / "real bank"
+                        if length == 2 and not is_cap_span and rec.get("n_ratings", 0) < 3 and rec.get("rating", 0.0) < 1.2:
+                            if any(t in _SCAN_SINGLE_WORD_STOP for t in span_low):
+                                continue
+                        push_movie(top_u, 100.0)
+                        covered.update(range(i, i + length))
+                        continue
+
+                    # Subtitle / franchise prefix match ("kill bill" -> Vol 1 & Vol 2, "lord of the rings" -> trilogy)
+                    if len(norm_k) >= 7 and not any(t in ("is", "are", "was", "were", "have", "has", "about", "write", "explain", "recommend", "suggest") for t in span_low):
+                        pm = self._prefix_movie_hits(norm_k, top_k=2)
+                        if pm and pm[0][0] >= 94.0:
+                            for sc_p, up in pm:
+                                if sc_p >= 94.0:
+                                    push_movie(up, sc_p)
+                            covered.update(range(i, i + length))
+                            continue
+
+                    # Person match (2-3 word names: "sofia coppola", "wong kar wai")
+                    if length in (2, 3) and norm_k in self.person_labels and not all_common:
+                        if not all(t in _SCAN_SINGLE_WORD_STOP for t in span_low):
+                            p_sorted = sorted(self.person_labels[norm_k], key=lambda u: sum(self.person_roles.get(u, {}).values()), reverse=True)
+                            push_person(p_sorted[0], 100.0)
+                            covered.update(range(i, i + length))
+                            continue
+                    # Fuzzy person match for misspelled capitalized 2-word names ("Pedro Almodavar" -> Pedro Almodóvar)
+                    if length == 2 and is_cap_span and not all_common and len(norm_k) >= 7:
+                        if not any(t in _SCAN_SINGLE_WORD_STOP for t in span_low):
+                            ph = self.link_person_with_roles(raw_span, min_score=86.0)
+                            if ph:
+                                push_person(ph[0][1], round(float(ph[0][0]), 1))
+                                covered.update(range(i, i + length))
+                                continue
+                else:
+                    # Single-word movie title (e.g. "arrival", "interstellar", "parasite", "carol", "shrek", "se7en")
+                    tok = span_low[0]
+                    otok = orig_toks[i]
+                    if tok in _SCAN_SINGLE_WORD_STOP:
+                        continue
+                    if tok.isdigit():
+                        continue
+                    if len(tok) < 4 and not (i > 0 and otok[:1].isupper() and otok in ("Her", "Up", "Saw", "Elf")):
+                        continue
+                    exact_m = self.movie_labels.get(tok)
+                    sc_hit = 100.0
+                    if not exact_m:
+                        for dl in self._deleet_keys(tok):
+                            if dl in self.movie_labels:
+                                exact_m = self.movie_labels[dl]
+                                sc_hit = 96.0
+                                break
+                    if exact_m:
+                        filtered_m = self._filter_exact_article(otok, exact_m, use_movie_title=True)
+                        # Require exact non-article match for lowercase 1-word hits so "father" doesn't fire unless capitalized or preceded by "the"
+                        exact_no_art = [u for u in filtered_m if norm_text_keep_article(self.movies[u]["title"]) == (tok if sc_hit == 100.0 else norm_text_keep_article(self.movies[u]["title"]))]
+                        pool = exact_no_art or filtered_m
+                        ranked_m = sorted(pool, key=self.movie_quality_score, reverse=True)
+                        top_u = ranked_m[0]
+                        rec = self.movies[top_u]
+                        is_cap_mid = i > 0 and otok[:1].isupper()
+                        if is_cap_mid or rec.get("n_ratings", 0) >= 5 or sc_hit == 96.0:
+                            push_movie(top_u, sc_hit)
+                            covered.add(i)
+
+        # 2. Fuzzy typo rescue ONLY if no exact movie hit was found (catches 'all of us strangerss', 'inceptoin', 'almodavar')
+        if not movies_out:
+            # Build contiguous non-question chunks between clause separators / question verbs
+            chunk_split = re.split(
+                r"[?,;!.]|\b(?:who|whose|when|where|what|which|how|did|does|was|were|is|are|"
+                r"come\s+out|came\s+out|released?|directed?|directe+d|direc\w*|composed?|wrote|"
+                r"written|performed?|helmed|penned|lensed|voiced|starring|recommend\w*|suggest\w*|"
+                r"i\s+(?:like|liked|love|loved|enjoy|enjoyed|watched)|also|and\s+then)\b",
+                text or "",
+                flags=re.I,
+            )
+            for raw_ch in chunk_split:
+                ck = norm_text(raw_ch)
+                w_ch = ck.split()
+                if not ck or len(ck) < 6 or len(w_ch) > 6:
+                    continue
+                if all(w in _SCAN_SINGLE_WORD_STOP for w in w_ch):
+                    continue
+                mh = process.extract(ck, self.norm_movie_labels, scorer=fuzz.ratio, limit=1, score_cutoff=87.0)
+                if mh:
+                    lbl_m, sc_m, _ = mh[0]
+                    top_u = max(self.movie_labels[lbl_m], key=self.movie_quality_score)
+                    push_movie(top_u, round(float(sc_m), 1))
+                elif not people_out and 2 <= len(w_ch) <= 3:
+                    ph = self.link_person_with_roles(ck, min_score=87.0)
+                    if ph:
+                        push_person(ph[0][1], round(float(ph[0][0]), 1))
+
+        return {"movies": movies_out, "people": people_out}
+
+    def entity_active_predicates(self, uri: str, limit: int = 28) -> list[tuple[str, str, str]]:
+        """Return actual outgoing & incoming Wikidata predicates for `uri` as [(pid, direction, label), ...]."""
+        assert self.ox_store is not None
+        node = ox.NamedNode(uri)
+        seen: set[tuple[str, str]] = set()
+        out: list[tuple[str, str, str]] = []
+        skip_preds = {RDFS_LABEL, SCHEMA_DESC, WDT + "P31", WDT + "P18", WDT + "P910", WDT + "P373"}
+        for q in self.ox_store.quads_for_pattern(node, None, None, None):
+            p = q.predicate.value
+            if p in skip_preds or (p, "fwd") in seen:
+                continue
+            if not (p.startswith(WDT) or p.startswith(ATAI)):
+                continue
+            seen.add((p, "fwd"))
+            pid = p.rsplit("/", 1)[-1]
+            lbl = self.pred_labels.get(p, pid)
+            out.append((pid, "fwd", lbl))
+            if len(out) >= limit:
+                break
+        if len(out) < limit:
+            inv_cnt: Counter = Counter()
+            for idx, q in enumerate(self.ox_store.quads_for_pattern(None, None, node, None)):
+                p = q.predicate.value
+                if p.startswith(WDT) and p not in skip_preds:
+                    inv_cnt[p] += 1
+                if idx >= 400:
+                    break
+            for p, _ in inv_cnt.most_common(limit - len(out)):
+                pid = p.rsplit("/", 1)[-1]
+                lbl = self.pred_labels.get(p, pid)
+                out.append((pid, "inv", f"inverse:{lbl}"))
+        return out
 
     def link_movie_family(self, mention: str, max_items: int = 3) -> list[str]:
         """Return matching films for a title or shortened franchise ('kill bill' -> [Vol 1, Vol 2])."""

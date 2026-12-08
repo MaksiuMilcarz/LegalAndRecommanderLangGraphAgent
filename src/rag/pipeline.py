@@ -123,30 +123,29 @@ def should_use_deep_reasoning(query: str, hits: list[NodeHit], mode: str) -> boo
         return True
     if len(hits) >= 2 and not hits[0].exact_cite:
         margin = hits[0].score - hits[1].score
-        if margin < 0.045:
+        if margin < 0.08:
             return True
     return False
 
 
-def _format_passages(hits: list[NodeHit], max_chars: int = 3400) -> str:
-    """Compact, high-signal passage block keeping exact citation headers crystal clear."""
+def _format_passages(hits: list[NodeHit], max_chars: int = 6000) -> str:
+    """High-signal passage block preserving complete full paragraphs & exact citation headers."""
     blocks: list[str] = []
     used = 0
     for i, h in enumerate(hits, 1):
-        # Use full parent only for split `:c1`/`:c2` leaves when reasonably concise
-        if ":c" in h.node_id and h.parent_text and len(h.parent_text) <= 1350:
+        # Use full parent only for split `:c1`/`:c2` leaves when concise enough to keep all 5 hits
+        if ":c" in h.node_id and h.parent_text and len(h.parent_text) <= 2100:
             body = h.parent_text
         else:
-            body = h.text[:1150]
+            body = h.text[:1800]
         xref_txt = ""
         if i == 1 and h.cross_refs:
-            xr = h.cross_refs[0]
-            xref_txt = f"\n  [Cross-ref {xr['citation']}]: {xr['snippet'][:240]}"
+            xparts = [f"\n  [Cross-ref {xr['citation']}]: {xr['snippet'][:320]}" for xr in h.cross_refs[:2]]
+            xref_txt = "".join(xparts)
         blk = f"[P{i} | Citation: {h.citation}]\n{body}{xref_txt}"
         if used + len(blk) > max_chars and blocks:
-            # Always try to fit a compact slice of P2/P3 if budget allows >=350 chars
             rem = max_chars - used
-            if rem >= 350:
+            if rem >= 400:
                 blocks.append(blk[:rem].rstrip() + "…")
             break
         blocks.append(blk[:max_chars])
@@ -241,8 +240,8 @@ class HierarchicalRAGPipeline:
         self,
         retriever: HierarchicalRAGRetriever,
         llm: Optional[OMLXClient] = None,
-        top_k: int = 4,
-        max_context_chars: int = 3400,
+        top_k: int = 5,
+        max_context_chars: int = 6000,
         reasoning_mode: str = "auto",
         parallel_extract_candidates: bool = False,
     ):
@@ -269,7 +268,7 @@ class HierarchicalRAGPipeline:
         user_prompt = f"Source tier: {tier_label}\n{prior}Question: {question}\n\nPassages:\n{ctx_block}"
         sys_prompt = RAG_THINK_SYSTEM_PROMPT if use_thinking else RAG_FAST_SYSTEM_PROMPT
         schema = RAGExtractionWithReasoning if use_thinking else RAGExtractionOutput
-        max_tok = 380 if use_thinking else 240
+        max_tok = 960 if use_thinking else 640
 
         out, meta = self.llm.chat_structured(
             sys_prompt,
@@ -371,9 +370,38 @@ class HierarchicalRAGPipeline:
                 llm_retries += r
                 llm_calls += 1
 
-            # If primary had top-k=4 miss but 5th hit exists (e.g. rank-5 recall!), escalate cleanly once with all 5
-            if (out is None or not out.answerable) and tier == ret.tier_used and len(ret.hits) > self.top_k and idx == 0 and has_pr_cue:
-                extra_hits = ret.hits[:5]
+            # CRITICAL: Separate JSON parse/truncation failure (`out is None`) from genuine
+            # legal absence (`out.answerable == False`)! Never cascade Tier 1 -> Tier 3 on a parse error!
+            if out is None:
+                compact_hits = eval_hits[:3]
+                out_rec, ms_r, pt_r, ct_r, rr = self._run_llm_extract(
+                    q, compact_hits, tier_names[tier], False, prev_rag_q
+                )
+                llm_ms += ms_r
+                pt_tot += pt_r
+                ct_tot += ct_r
+                llm_retries += rr + 1
+                llm_calls += 1
+                if out_rec is not None:
+                    out = out_rec
+                    eval_hits = compact_hits
+                elif idx == 0 and ret.sufficient and hits:
+                    txt, cites = _offline_extractive_answer(q, hits)
+                    return RAGAnswer(
+                        answer=txt, citations=cites, tier_used=tier, answerable=True,
+                        evidence_quotes=[hits[0].text[:200]], hits=hits,
+                        retrieval_ms=round(retrieval_ms, 2), llm_ms=round(llm_ms, 2),
+                        total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                        llm_calls=llm_calls, llm_retries=llm_retries, prompt_tokens=pt_tot,
+                        completion_tokens=ct_tot, used_thinking=used_thinking_any,
+                        verifier_notes=["llm_parse_extractive_fallback"],
+                    )
+                else:
+                    continue
+
+            # If caller configured top_k < 5 and LLM explicitly judged answerable=False, escalate once to all 5 hits
+            if (not out.answerable) and tier == ret.tier_used and len(ret.hits) > len(hits) and idx == 0:
+                extra_hits = ret.hits[: max(5, self.top_k)]
                 out2, ms2, pt2, ct2, r2 = self._run_llm_extract(q, extra_hits, tier_names[tier], self.reasoning_mode != "off", prev_rag_q)
                 llm_ms += ms2
                 pt_tot += pt2
