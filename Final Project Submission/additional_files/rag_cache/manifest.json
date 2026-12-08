@@ -1,0 +1,11 @@
+{
+  "model": "all-mpnet-base-v2",
+  "dim": 768,
+  "chunk_size": 500,
+  "chunk_overlap": 100,
+  "files": {
+    "fallback_doc.pdf": "9db5cb92fc991cffcdb8bb9eb4388524d42066db",
+    "primary_doc.pdf": "c593ba9c1cf584fc4efced80dfb73e8e254a58d9",
+    "script.pdf": "f4a5d780a75ea213c3461b67869022cb77b1267a"
+  }
+}
