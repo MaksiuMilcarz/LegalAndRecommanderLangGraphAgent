@@ -42,10 +42,10 @@ RAW_SPARQL_RE = re.compile(
 RAW_ASK_RE = re.compile(r"^\s*(?:PREFIX\s+[^\n]+\s+)*ASK\s*\{", re.I)
 
 RELATION_KEYWORDS: dict[str, list[str]] = {
-    "P57": ["director", "directed", "direct", "directing"],
+    "P57": ["director", "directed", "direct", "directing", "made by"],
     "P58": ["screenplay", "screenwriter", "writer", "wrote", "written by", "written"],
     "P495": ["country of origin", "countries of origin", "country", "origin"],
-    "P577": ["release date", "publication date", "released", "release", "come out", "came out", "premiere", "premiered"],
+    "P577": ["release date", "publication date", "released", "release", "come out", "came out", "premiere", "premiered", "first watch", "hit cinemas", "in cinemas", "in theaters"],
     "P166": ["award", "awards", "receive", "received", "won", "win", "oscars", "oscar"],
     "P1411": ["nominated for", "nominated", "nomination", "nominations"],
     "P86": ["composer", "composed", "compose", "scored by", "score", "music", "soundtrack"],
@@ -96,10 +96,10 @@ RELATION_PATTERNS = [
     (re.compile(r"\bwhen\b.*\bdie[ds]?\b", re.I), WDT + "P570"),
     (re.compile(r"\bhow\b.*\bdie[ds]?\b", re.I), WDT + "P509"),
     (re.compile(r"\bhow long\b", re.I), WDT + "P2047"),
-    (re.compile(r"\bwhen\b.*\b(?:release[ds]?|come out|came out|premiere[ds]?)\b", re.I), WDT + "P577"),
-    (re.compile(r"\bwho\b.*\bdirected\b", re.I), WDT + "P57"),
+    (re.compile(r"\bwhen\b.*\b(?:release[ds]?|come out|came out|premiere[ds]?|first\s+watch|in\s+cinemas|in\s+theaters)\b", re.I), WDT + "P577"),
+    (re.compile(r"\bwho\b.*\b(?:directed|made)\b", re.I), WDT + "P57"),
     (re.compile(r"\bwho\b.*\b(?:wrote|screenplay)\b", re.I), WDT + "P58"),
-    (re.compile(r"\bwho\b.*\b(?:composed|composer|scored)\b", re.I), WDT + "P86"),
+    (re.compile(r"\b(?:who|whose)\b.*\b(?:composed|composer|scored|music|score|soundtrack)\b", re.I), WDT + "P86"),
 ]
 
 QUOTE_RE = re.compile(r"(?<!\w)(['\"“‘])(.+?)(['\"”’])(?!\w)")
@@ -109,6 +109,7 @@ NEG_RE = re.compile(
 )
 SORT_WORDS = {
     "most recent": ("DESC", "date"), "earliest": ("ASC", "date"), "oldest": ("ASC", "date"),
+    "older than all": ("ASC", "date"), "newer than all": ("DESC", "date"),
     "first": ("ASC", "date"), "latest": ("DESC", "date"), "newest": ("DESC", "date"),
     "youngest": ("DESC", "date"), "last": ("DESC", "date"),
     "shortest": ("ASC", "duration"), "longest": ("DESC", "duration"),
@@ -116,7 +117,7 @@ SORT_WORDS = {
     "best rated": ("DESC", "number"), "top rated": ("DESC", "number"), "worst rated": ("ASC", "number"),
 }
 SORT_RE = re.compile(
-    r"\b(most recent|earliest|oldest|youngest|latest|newest|shortest|longest|highest|lowest|"
+    r"\b(most recent|older than all|newer than all|earliest|oldest|youngest|latest|newest|shortest|longest|highest|lowest|"
     r"(?:best|top|worst)[\s-]+rated|first|last)\b"
     r"(?:\s+(?:release|released|publication|user|average|audience|imdb))*(?:\s+(?:date|rating|score))?",
     re.I,
@@ -125,9 +126,9 @@ COUNT_RE = re.compile(r"\bhow many\b", re.I)
 YEAR_RE = re.compile(r"\b(after|before|since|in|from|during|until|on)\s+(\d{4}(?:-\d{2}-\d{2})?)\b", re.I)
 YEAR_OPS = {"after": ">", "since": ">=", "before": "<", "in": "=", "from": "=", "during": "=", "until": "<=", "on": "="}
 
-QUESTION_WORDS = {"who", "what", "which", "when", "where", "how", "why", "is", "are", "was", "were", "did", "do", "does", "name", "list", "tell", "give", "show", "please"}
+QUESTION_WORDS = {"who", "whose", "what", "which", "when", "where", "how", "why", "is", "are", "was", "were", "did", "do", "does", "could", "can", "name", "list", "tell", "give", "show", "please"}
 CONNECTORS = {"of", "the", "and", "in", "on", "at", "for", "to", "a", "an", "de", "la", "le", "von", "van", "by", "vs", "vs."}
-FILLER_WORDS = QUESTION_WORDS | {"the", "a", "an", "of", "in", "by", "for", "to", "movie", "movies", "film", "films", "has", "have", "had", "that", "with", "me", "made", "make", "makes", "person", "actor", "director", "receive", "received", "its", "their"}
+FILLER_WORDS = QUESTION_WORDS | {"the", "a", "an", "of", "in", "by", "for", "to", "movie", "movies", "film", "films", "has", "have", "had", "that", "with", "me", "made", "make", "makes", "person", "actor", "director", "receive", "received", "its", "their", "people", "plays", "played", "all", "her", "his", "other", "ones", "one", "cinemas", "theaters"}
 STOP_MENTIONS = {"who", "what", "which", "when", "where", "how", "movie", "movies", "film", "films", "country", "countries", "award", "awards", "origin", "composer", "screenplay", "director", "actor", "actors", "genre", "date", "release date", "imdb", "imdb id", "imdb identifier"}
 
 # Synthetic examples ONLY — strictly disjoint from course illustrative examples & eval sets!

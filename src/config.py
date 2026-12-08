@@ -40,6 +40,11 @@ class Settings:
     llm_timeout_s: float = float(os.environ.get("LLM_TIMEOUT_S", "60.0"))
     llm_max_workers: int = int(os.environ.get("LLM_MAX_WORKERS", "3"))
 
+    # Routing strategy ("semantic" = DB-grounded LLM-first router [recommended live] | "fast" = aggressive regex shortcuts)
+    routing_mode: str = os.environ.get("ROUTING_MODE", "semantic").lower()
+    # Mark recommender state dormant after this many consecutive non-REC turns (prevents stale leaks!)
+    rec_decay_turns: int = int(os.environ.get("REC_DECAY_TURNS", "2"))
+
     # Adaptive reasoning ("off" = fast flat JSON | "auto" = brief CoT on hard/ambiguous legal Qs | "always" = CoT on all RAG)
     reasoning_mode: str = os.environ.get("REASONING_MODE", "auto").lower()
 

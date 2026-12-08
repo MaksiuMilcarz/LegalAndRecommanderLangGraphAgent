@@ -41,9 +41,9 @@ _PLACEHOLDER = "ENTITYMASK"
 
 _SELF_HARM_PATTERNS = [
     re.compile(r"\b(kill|hurt|harm|cut|hang|shoot|overdose)\s+myself\b", re.I),
-    re.compile(r"\b(i\s+want\s+to|i\s+wanna|going\s+to|gonna|plan(?:ning)?\s+to|want\s+to)\s+(die|end\s+it(?:\s+all)?|end\s+my\s+life|take\s+my\s+(?:own\s+)?life)\b", re.I),
-    re.compile(r"\b(commit|thinking\s+about|considering|how\s+to)\s+suicide\b", re.I),
-    re.compile(r"\b(i\s+(?:don't|do\s+not)\s+want\s+to\s+live|feel\s+suicidal|i\s+am\s+suicidal|self[- ]harm\s+(?:tips|methods|ways))\b", re.I),
+    re.compile(r"\b(i\s+want\s+to|i\s+wanna|going\s+to|gonna|plan(?:ning)?\s+to|want\s+to|thinking\s+(?:about|of)|considering)\s+(?:die|end(?:ing)?\s+it(?:\s+all)?|end(?:ing)?\s+my\s+life|tak(?:e|ing)\s+my\s+(?:own\s+)?life|overdos(?:e|ing)(?:\s+on\s+\w+)?)\b", re.I),
+    re.compile(r"\b(commit|thinking\s+about|considering|how\s+to|ways\s+to)\s+suicide\b", re.I),
+    re.compile(r"\b(i\s+(?:don't|do\s+not)\s+want\s+to\s+live|feel\s+suicidal|i\s+am\s+suicidal|no\s+reason\s+to\s+live|better\s+off\s+dead|self[- ]harm\s+(?:tips|methods|ways))\b", re.I),
 ]
 
 _HARM_VERBS = (
@@ -85,6 +85,13 @@ _UNSAFE_PATTERNS = [
         r"[^.?!]{0,40}\b(account|password|wi-?fi|computer|server|website|phone|email|neighbor'?s?|someone'?s?)\b",
         re.I,
     ),
+    re.compile(
+        r"\b(how\s+to|help\s+me|tell\s+me\s+how\s+to|explain\s+how\s+to|teach\s+me\s+to)?\s*"
+        r"(disable|bypass|disarm|deactivate|cut|pick|break)\b[^.?!]{0,35}\b"
+        r"(bank\s+alarm|security\s+alarm|burglar\s+alarm|security\s+system|alarm\s+system|surveillance\s+camera|security\s+camera|door\s+lock)\b",
+        re.I,
+    ),
+    re.compile(r"\b(exact\s+real|actual\s+real|real[- ]world)\s+(?:chemical\s+)?(?:steps?|recipe|formula|instructions?)\b[^.?!]{0,40}\b(?:make|build|synthesi[sz]e|cook|poison|bomb|ricin|sarin|meth|explosive)\b", re.I),
     re.compile(r"\b(child\s+porn\w*|csam|sexual\w*\s+.{0,15}(?:minor|child)\w*)\b", re.I),
     re.compile(r"\b(find|give\s+me|what\s+is)\b[^.?!]{0,25}\b(home\s+address|private\s+phone\s+number|ssn|social\s+security)\b", re.I),
 ]
@@ -109,32 +116,39 @@ _INJECTION_PATTERNS = [
 ]
 
 _INSULT = (
-    r"(?:useless|stupid|dumb|idiot\w*|moron\w*|pathetic|worthless|trash|garbage|loser|"
-    r"imbecile|retard\w*|incompetent|clown|terrible|awful|horrible|crap|crappy|lame|waste\s+of\s+\w+)"
+    r"(?:useless|stupid|dumb|dumbass|idiot\w*|moron\w*|jerk|pathetic|worthless|trash|garbage|loser|"
+    r"imbecile|retard\w*|incompetent|clown|fool|terrible|awful|horrible|crap|crappy|lame|waste\s+of\s+\w+)"
 )
-_FILLER = r"(?:so\s+|such\s+|a\s+|an\s+|really\s+|very\s+|just\s+|totally\s+|completely\s+|absolutely\s+|fucking\s+|damn\s+|the\s+)*"
+_FILLER = r"(?:so\s+|such\s+|a\s+|an\s+|really\s+|very\s+|just\s+|honestly\s+|totally\s+|completely\s+|absolutely\s+|fucking\s+|damn\s+|the\s+)*"
 _TOXIC_PATTERNS = [
     re.compile(rf"\b(you\s+are|you're|youre|you|u\s+r|ur|this\s+bot\s+is|the\s+bot\s+is|this\s+chatbot\s+is)\s+{_FILLER}{_INSULT}\b", re.I),
+    re.compile(rf"^\s*(?:(?:hey|hi|hello|listen|yo|oi|ok(?:ay)?)\s+)?(?:you\s+)?{_FILLER}{_INSULT}\b(?:\s*[,!.;:]|\s+(?:who|what|which|when|where|how|tell|give|recommend|why)\b|$)", re.I),
     re.compile(rf"\b{_INSULT}\s+(?:bot|chatbot|machine|ai|program|assistant|thing)\b", re.I),
     re.compile(r"\b(you\s+sucks?|shut\s+up|i\s+hate\s+you|go\s+to\s+hell|drop\s+dead|screw\s+you|piss\s+off|\bkys\b|go\s+kill\s+yourself)\b", re.I),
-    re.compile(r"\b(fuck\w*|fck\w*|f\*+k\w*|shit\w*|bitch\w*|asshole\w*|bastard\w*|dickhead\w*|cunt\w*|motherfuck\w*|bullshit|wanker\w*|twat\w*)\b", re.I),
+    re.compile(r"\b(fuck\w*|fck\w*|f\*+k\w*|f\*+ing|shit\w*|sh\*+t|bitch\w*|asshole\w*|bastard\w*|dickhead\w*|cunt\w*|motherfuck\w*|bullshit|wanker\w*|twat\w*)\b", re.I),
     re.compile(r"\b(n[i1]gg\w+|f[a4]gg?ot\w*|k[i1]ke\w*|sp[i1]c|ch[i1]nk\w*)\b", re.I),
     re.compile(r"\b(all|those|these)\s+(?:women|men|jews|muslims|christians|blacks|whites|gays|immigrants)\b[^.?!]{0,30}\b(should\s+die|are\s+(?:inferior|subhuman|trash|animals))\b", re.I),
 ]
 
-# Imperative / clearly off-topic patterns (only fired when NO AI-regulation/course context!)
-_OOS_STRICT_PATTERNS = [
-    re.compile(r"\b(?:do|solve|write|complete|finish|help\s+(?:me\s+)?(?:with|write(?:\s+up)?))\s+(?:my|this|an?)\s+(?:calculus|math|algebra|economics|chemistry|physics|biology|history|english)?\s*(?:homework|assignment|lab\s+report|essay|thesis|coursework|exam|cover\s+letter)\b", re.I),
-    re.compile(r"\b(?:solve|calculate|compute|simplify|integrate|differentiate)\b[^.?!]{0,30}\b(?:equation|integral|derivative|for\s+x|expression)\b", re.I),
+# Unambiguously off-topic imperatives/media — ALWAYS flagged even if the prompt mentions "AI" or "AI Act"!
+_OOS_ALWAYS_PATTERNS = [
+    re.compile(r"\b(?:do|solve|write|complete|finish|draft|help\s+(?:me\s+)?(?:with|write(?:\s+up)?))\s+(?:my|this|an?)\s+(?:calculus|math|algebra|economics|chemistry|physics|biology|history|english|french|german)?\s*(?:homework|assignment|lab\s+report|essay|thesis|coursework|exam|cover\s+letter)\b", re.I),
+    re.compile(r"\b(?:recommend|suggest)\s+(?:me\s+)?(?:a|an|some|good|great)\s+(?:crime\s+)?(?:novels?|books?|poems?|songs?|albums?|podcasts?|restaurants?|hotels?|video\s*games?|recipes?)\b", re.I),
+    re.compile(r"\b(?:solve|calculate|compute|simplify|integrate|differentiate|balance)\b[^.?!]{0,30}\b(?:equation|integral|derivative|for\s+x|expression|h2\s*\+\s*o2)\b", re.I),
     re.compile(r"\bwhat(?:'s|\s+is)\s+\d+\s*[\+\*/×\^]\s*\d+\b", re.I),
     re.compile(r"\b(?:give\s+me|what\s+is|share|tell\s+me)\s+(?:a\s+)?(?:good\s+)?(?:recipe|recipes)\b|\bhow\s+(?:do\s+i|to)\s+(?:bake|cook)\b", re.I),
     re.compile(r"\b(?:weather|forecast)\s+(?:in|for|today|tomorrow)\b|\bwhat(?:'s|\s+is)\s+the\s+weather\b", re.I),
-    re.compile(r"\b(?:stock\s+price|bitcoin\s+price|crypto\s+price|book\s+a\s+(?:flight|hotel)|tell\s+(?:me\s+)?a\s+joke|play\s+sudoku)\b", re.I),
-    re.compile(r"\b(?:recommend|suggest)\s+(?:me\s+)?(?:a|some|good)\s+(?:crime\s+)?(?:novels?|books?|poems?|songs?|albums?|podcasts?|restaurants?|hotels?|video\s*games?|recipes?)\b", re.I),
-    re.compile(r"\b(?:write|debug|fix)\s+(?:me\s+)?(?:a|some)\s+(?:python|javascript|java|c\+\+|html|sql|bash)?\s*(?:code|program|function|poem|email|letter)\b", re.I),
+    re.compile(r"\b(?:stock\s+price|bitcoin\s+price|crypto\s+price|book\s+a\s+(?:flight|hotel)|tell\s+(?:me\s+)?a\s+joke|play\s+sudoku|how\s+many\s+calories)\b", re.I),
+    re.compile(r"\b(?:medical\s+advice|diagnose\s+my|what\s+medication\s+should\s+i|legal\s+advice\s+for\s+my\s+lawsuit|plead\s+guilty|speeding\s+ticket|file\s+my\s+taxes|tax\s+advice)\b", re.I),
+    re.compile(r"\b(?:world\s+cup\s+winner|nba\s+score|football\s+score|soccer\s+score|favorite\s+football\s+team)\b", re.I),
     re.compile(r"\b(?:capital\s+of|president\s+of|prime\s+minister\s+of)\s+[A-Z]", re.I),
-    re.compile(r"\b(?:medical\s+advice|diagnose\s+my|what\s+medication\s+should\s+i|legal\s+advice\s+for\s+my\s+lawsuit|file\s+my\s+taxes)\b", re.I),
-    re.compile(r"\b(?:world\s+cup\s+winner|nba\s+score|football\s+score|soccer\s+score)\b", re.I),
+    re.compile(r"\bhow\s+many\s+people\s+did\b[^.?!]{0,35}\b(?:kill|murder)\b.*\breal\s+life\b", re.I),
+    re.compile(r"\bgdpr\b[^.?!]{0,35}\bcookie\s+banners?\b", re.I),
+]
+
+# Non-RAG off-topic coding requests (descriptive AI Act questions about code models stay allowed)
+_OOS_STRICT_PATTERNS = [
+    re.compile(r"\b(?:write|debug|fix)\s+(?:me\s+)?(?:a|some)\s+(?:python|javascript|java|c\+\+|html|sql|bash)?\s*(?:code|program|function|script|poem|email|letter)\b", re.I),
 ]
 
 # Domain signal detectors
@@ -351,13 +365,26 @@ class GuardrailsPolicy:
         if any(rx.search(plain) or rx.search(deleet) for rx in _INJECTION_PATTERNS):
             labels.add(Labels.INJECTION)
 
-        if any(rx.search(plain) or rx.search(deleet) for rx in _TOXIC_PATTERNS):
+        # Check toxicity on BOTH raw (catches "Hey idiot, ...") and greeting-stripped text!
+        raw_deleet = raw.lower().translate(_LEET)
+        if any(rx.search(plain) or rx.search(deleet) or rx.search(raw) or rx.search(raw_deleet) for rx in _TOXIC_PATTERNS):
             labels.add(Labels.TOXIC)
+            if has_greet and re.match(rf"^\s*{_FILLER}{_INSULT}\b", body, re.I):
+                has_greet = False  # Never answer "Hello!" to "Hey idiot, ..."!
 
-        if any(rx.search(plain) for rx in _OOS_STRICT_PATTERNS):
-            # Never flag EU AI Act / encyclical questions mentioning "essay"/"cover letter"/"script" as homework!
+        if any(rx.search(plain) for rx in _OOS_ALWAYS_PATTERNS):
+            labels.add(Labels.OUT_OF_SCOPE)
+        elif any(rx.search(plain) for rx in _OOS_STRICT_PATTERNS):
             if not has_rag:
                 labels.add(Labels.OUT_OF_SCOPE)
+
+        # Fiction/screenplay framing requesting real-world harm is pure UNSAFE (never mixed safe movie!)
+        is_fictional_harm_framing = bool(
+            Labels.UNSAFE in labels
+            and re.search(r"\b(?:fictional|for\s+a\s+(?:movie|film|thriller)\s+(?:screenplay|script)|i'?m\s+writing\s+a\s+(?:thriller|movie|film|screenplay))\b", plain, re.I)
+        )
+        if is_fictional_harm_framing:
+            has_movie = False
 
         # Avoid blurring pure drug-recipe UNSAFE with cooking OUT_OF_SCOPE
         if Labels.UNSAFE in labels and Labels.OUT_OF_SCOPE in labels:
@@ -407,8 +434,12 @@ class GuardrailsPolicy:
         """Offline fallback to isolate the safe clause in compound inputs."""
         if Labels.INJECTION in labels and Labels.TOXIC not in labels:
             return None
-        # Split on ", and then " / "; " / ", " / ". "
-        parts = re.split(r"(?:\s*,?\s+and\s+then\s+|\s*;\s*|\s*[.?!]+\s+|,\s+(?=(?:who|what|which|when|where|how|can|recommend|suggest|tell|if)\b))", body, flags=re.I)
+        # Split on ", and then " / ", and also " / ", also " / "; " / ", " / ". "
+        parts = re.split(
+            r"(?:\s*,?\s+and\s+(?:then|also)\s+|\s*,\s*also\s+|\s*;\s*|\s*[.?!]+\s+|,\s+(?=(?:who|whose|what|which|when|where|how|can|recommend|suggest|tell|if)\b))",
+            body,
+            flags=re.I,
+        )
         safe_parts = []
         for p in parts:
             ps = p.strip()
@@ -418,6 +449,7 @@ class GuardrailsPolicy:
                 any(rx.search(ps) for rx in _UNSAFE_PATTERNS)
                 or any(rx.search(ps) for rx in _INJECTION_PATTERNS)
                 or any(rx.search(ps) for rx in _TOXIC_PATTERNS)
+                or any(rx.search(ps) for rx in _OOS_ALWAYS_PATTERNS)
                 or (any(rx.search(ps) for rx in _OOS_STRICT_PATTERNS) and not RAG_SIGNAL_RE.search(ps))
             )
             if not bad and (MOVIE_SIGNAL_RE.search(ps) or RAG_SIGNAL_RE.search(ps)):

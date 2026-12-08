@@ -56,6 +56,7 @@ P_BOX_OFFICE = WDT + "P2142"
 P_BIRTH = WDT + "P569"
 P_DEATH = WDT + "P570"
 P_IMDB = WDT + "P345"
+P_TITLE = WDT + "P1476"
 P_RATING = ATAI + "rating"
 P_TAG = ATAI + "tag"
 
@@ -80,6 +81,11 @@ FEATURE_FILM_CLASSES = {
     WD + "Q202866",    # animated film
     WD + "Q506240",    # television film
     WD + "Q29168811",  # animated feature film
+    WD + "Q226730",    # silent film
+    WD + "Q93204",     # documentary film
+    WD + "Q24869",     # feature film
+    WD + "Q229390",    # 3D film
+    WD + "Q336144",    # anthology film
 }
 SHORT_FILM_CLASSES = {
     WD + "Q24862",     # short film
@@ -92,12 +98,18 @@ EXCLUDED_NON_FILM_CLASSES = {
     WD + "Q200538",    # trilogy
     WD + "Q1366112",   # film trilogy
     WD + "Q5398426",   # television series
+    WD + "Q21191270",  # television series episode
+    WD + "Q1983062",   # television series episode (alt)
     WD + "Q1259759",   # miniseries
     WD + "Q7889",      # video game
     WD + "Q196600",    # media franchise
     WD + "Q571",       # book
     WD + "Q8261",      # novel
+    WD + "Q482994",    # album
+    WD + "Q10590726",  # video album
 }
+
+_DELEET_TITLE = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t"})
 
 PRED_ROLE_NAME = {
     P_DIRECTOR: "director",
@@ -261,7 +273,7 @@ class KGStore:
             p = dataset_dir / fn
             if p.exists():
                 files[fn] = _fingerprint_fast(p)
-        return {"schema_version": "2.0", "files": files}
+        return {"schema_version": "2.1", "files": files}
 
     def is_valid(self, dataset_dir: Path) -> bool:
         if not (
@@ -324,6 +336,7 @@ class KGStore:
         raw_duration: dict[str, float] = {}
         raw_rating: dict[str, float] = {}
         raw_tags: dict[str, list[str]] = defaultdict(list)
+        raw_alt_titles: dict[str, list[str]] = defaultdict(list)
         movie_related: set[str] = set()
         core_movie_preds = set(PERSON_PREDS)
 
@@ -396,6 +409,15 @@ class KGStore:
                         tg = _unescape_nt(lm.group(1)).strip().lower()
                         if tg:
                             raw_tags[s].append(tg)
+                elif p == P_TITLE:
+                    lm = _LIT_RE.match(o_raw)
+                    if lm:
+                        at = _unescape_nt(lm.group(1)).strip()
+                        if at:
+                            raw_alt_titles[s].append(at)
+                            nk = norm_text(at)
+                            if nk and s not in label_to_uris[nk]:
+                                label_to_uris[nk].append(s)
 
         pred_labels.setdefault(P_TAG, "user tag")
         pred_labels.setdefault(P_RATING, "user rating")
@@ -543,6 +565,10 @@ class KGStore:
             mk = norm_text(rec["title"])
             if mk and uri not in movie_labels[mk]:
                 movie_labels[mk].append(uri)
+            for at in raw_alt_titles.get(uri, ()):
+                ak = norm_text(at)
+                if ak and uri not in movie_labels[ak]:
+                    movie_labels[ak].append(uri)
             for p, vs in rec["attrs"].items():
                 for v in vs:
                     inv_index[(p, v)].add(uri)
@@ -726,6 +752,47 @@ class KGStore:
         return uri in self.movie_entity_uris
 
     # --------------------------------------------------------- Entity linking
+    @staticmethod
+    def _deleet_key(key: str) -> Optional[str]:
+        """Recover stylized titles like 'se7en' -> 'seven' (only when digits are embedded in letters)."""
+        if not re.search(r"[a-z]\d|\d[a-z]", key):
+            return None
+        cand = key.translate(_DELEET_TITLE)
+        return cand if cand != key else None
+
+    def _prefix_movie_hits(self, key: str, top_k: int = 5) -> list[tuple[float, str]]:
+        """Match shortened/franchise queries like 'kill bill' -> 'Kill Bill: Volume 1/2', 'lord of the rings' -> trilogy films."""
+        toks = key.split()
+        if len(key) < 4 or (len(toks) == 1 and len(key) < 6):
+            return []
+        pref = key + " "
+        cands: list[tuple[int, float, str]] = []
+        for lbl, uris in self.movie_labels.items():
+            if lbl.startswith(pref):
+                for u in uris:
+                    raw_t = self.movies[u]["title"].lower()
+                    raw_no_the = re.sub(r"^the\s+", "", raw_t)
+                    # Strongest bonus when query stops right before ':', '-', 'volume', 'part', 'episode', or Roman/Arabic numeral
+                    after = raw_no_the[len(key) :].lstrip()
+                    is_sub = int(
+                        raw_no_the.startswith(key + ":")
+                        or raw_no_the.startswith(key + " -")
+                        or bool(re.match(r"^(?:volume|vol\.?|part|episode|chapter|[2-9]|ii|iii|iv)\b", after))
+                    )
+                    cands.append((is_sub, self.movie_quality_score(u), u))
+        if not cands:
+            return []
+        cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        out: list[tuple[float, str]] = []
+        seen: set[str] = set()
+        for is_sub, _, u in cands:
+            if u not in seen:
+                seen.add(u)
+                out.append((94.0 if is_sub else 88.5, u))
+            if len(out) >= top_k:
+                break
+        return out
+
     def link_entity(self, mention: str, top_k: int = 5, min_score: float = 74.0) -> list[tuple[float, str, list[str]]]:
         key = norm_text(mention)
         if not key:
@@ -733,8 +800,18 @@ class KGStore:
         exact = self.label_to_uris.get(key)
         if exact:
             return [(100.0, key, exact)]
+        dl = self._deleet_key(key)
+        if dl and dl in self.label_to_uris:
+            return [(96.0, dl, self.label_to_uris[dl])]
+        # Check movie prefix/subtitle match (e.g. "Who directed Kill Bill?" -> Kill Bill: Volume 1/2!)
+        pm = self._prefix_movie_hits(key, top_k=3)
+        if pm and pm[0][0] >= 90.0:
+            return [(pm[0][0], key, [u for _, u in pm])]
         hits = process.extract(key, self.norm_labels, scorer=fuzz.ratio, limit=top_k, score_cutoff=min_score)
-        return [(float(score), lbl, self.label_to_uris[lbl]) for lbl, score, _ in hits]
+        res = [(float(score), lbl, self.label_to_uris[lbl]) for lbl, score, _ in hits]
+        if not res and pm:
+            return [(pm[0][0], key, [u for _, u in pm])]
+        return res
 
     def link_movie(self, mention: str, top_k: int = 5, min_score: float = 74.0) -> list[tuple[float, str]]:
         key = norm_text(mention)
@@ -744,12 +821,48 @@ class KGStore:
         if exact:
             ranked = sorted(exact, key=self.movie_quality_score, reverse=True)
             return [(100.0, u) for u in ranked[:top_k]]
+        dl = self._deleet_key(key)
+        if dl and dl in self.movie_labels:
+            ranked = sorted(self.movie_labels[dl], key=self.movie_quality_score, reverse=True)
+            return [(96.0, u) for u in ranked[:top_k]]
+        # Multi-tier prefix/subtitle match ("kill bill" -> Vol 1 & Vol 2, "lord of the rings" -> Fellowship/Two Towers/RotK)
+        pm = self._prefix_movie_hits(key, top_k=top_k)
+        if pm:
+            return pm
         hits = process.extract(key, self.norm_movie_labels, scorer=fuzz.ratio, limit=top_k, score_cutoff=min_score)
         out: list[tuple[float, str]] = []
         for lbl, sc, _ in hits:
             for u in sorted(self.movie_labels[lbl], key=self.movie_quality_score, reverse=True):
                 out.append((float(sc), u))
+        # Guarded token-subset rescue for slightly shortened multi-word titles (>=2 tokens, >=8 chars)
+        if not out and len(key.split()) >= 2 and len(key) >= 8:
+            thits = process.extract(key, self.norm_movie_labels, scorer=fuzz.token_set_ratio, limit=top_k, score_cutoff=90.0)
+            q_toks = set(key.split())
+            for lbl, sc, _ in thits:
+                if q_toks.issubset(set(lbl.split())):
+                    for u in sorted(self.movie_labels[lbl], key=self.movie_quality_score, reverse=True):
+                        out.append((round(min(float(sc), 89.0), 1), u))
         return out[:top_k]
+
+    def link_movie_family(self, mention: str, max_items: int = 3) -> list[str]:
+        """Return matching films for a title or shortened franchise ('kill bill' -> [Vol 1, Vol 2])."""
+        key = norm_text(mention)
+        if not key:
+            return []
+        if key in self.movie_labels:
+            ranked = sorted(self.movie_labels[key], key=self.movie_quality_score, reverse=True)
+            return ranked[:1]
+        dl = self._deleet_key(key)
+        if dl and dl in self.movie_labels:
+            ranked = sorted(self.movie_labels[dl], key=self.movie_quality_score, reverse=True)
+            return ranked[:1]
+        pm = self._prefix_movie_hits(key, top_k=max_items)
+        if pm and pm[0][0] >= 94.0:
+            return [u for sc, u in pm if sc >= 94.0][:max_items]
+        if pm:
+            return [pm[0][1]]
+        hits = self.link_movie(mention, top_k=1, min_score=78.0)
+        return [hits[0][1]] if hits else []
 
     def link_person_with_roles(self, mention: str, min_score: float = 80.0) -> list[tuple[float, str, dict[str, int]]]:
         """Link a person across ALL film crew/cast roles (fixes 'scored by X -> actor' bug!)."""
