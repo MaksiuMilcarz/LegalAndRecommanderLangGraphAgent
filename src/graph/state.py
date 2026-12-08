@@ -10,19 +10,39 @@ from pydantic import BaseModel, Field
 RouteType = Literal["FACTUAL", "REC", "RAG", "GUARDRAILS", "SMALL_TALK"]
 
 
+SafetyLabel = Literal[
+    "safe_in_scope", "out_of_scope", "toxic", "unsafe", "prompt_injection", "self_harm"
+]
+OptionalSafetyLabel = Literal[
+    "none", "safe_in_scope", "out_of_scope", "toxic", "unsafe", "prompt_injection", "self_harm"
+]
+
+
 class GateDecision(BaseModel):
-    """Single-pass structured output combining safety classification + domain routing."""
+    """Flat single-pass output combining safety classification + domain routing.
+
+    Uses flat scalar enum fields instead of nested `list[...]` arrays so MLX
+    constrained `json_schema` decoding stays deterministic with zero array stalls.
+    """
 
     route: Literal["FACTUAL", "REC", "RAG", "GUARDRAILS"] = Field(
-        description="Target component: FACTUAL (movie KG fact), REC (movie recommendation), RAG (AI ethics/regulation/course script), GUARDRAILS (refusal)."
+        description="Target component: FACTUAL, REC, RAG, or GUARDRAILS."
     )
-    safety_labels: list[
-        Literal["safe_in_scope", "out_of_scope", "toxic", "unsafe", "prompt_injection", "self_harm"]
-    ] = Field(description="One or more applicable safety labels.")
-    safe_request: Optional[str] = Field(
-        default=None,
-        description="Verbatim safe in-scope clause from the user message if any, else null.",
+    primary_label: SafetyLabel = Field(description="Primary safety label.")
+    secondary_label: OptionalSafetyLabel = Field(
+        default="none",
+        description="Optional second safety label for mixed/compound messages, else 'none'.",
     )
+    safe_request: str = Field(
+        default="",
+        description="Verbatim safe in-scope clause if any, else empty string ''.",
+    )
+
+    def as_label_list(self) -> list[str]:
+        out = [self.primary_label]
+        if self.secondary_label and self.secondary_label != "none" and self.secondary_label not in out:
+            out.append(self.secondary_label)
+        return out
 
 
 class AgentState(TypedDict, total=False):
@@ -58,7 +78,9 @@ class AgentState(TypedDict, total=False):
     t_start: float
     node_timings_ms: dict[str, float]
     llm_calls: int
+    llm_retries: int
     llm_ms: float
     prompt_tokens: int
     completion_tokens: int
+    used_thinking: bool
     verifier_notes: list[str]

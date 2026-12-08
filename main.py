@@ -1,14 +1,12 @@
-"""Entry point for the redesigned ATAI HS26 Legal + Movie Conversational Agent.
+"""Single unified entry point for the ATAI HS26 Legal + Movie LangGraph Agent.
 
-Usage:
-  Interactive CLI (live oMLX):   .venv/bin/python main.py --cli
-  Interactive CLI (offline):     .venv/bin/python main.py --cli --offline
-  Single question JSON trace:    .venv/bin/python main.py --ask "What is Article 51(2)?" --trace
-  Check oMLX connection:         .venv/bin/python main.py --health
-  Build all offline indexes:     .venv/bin/python main.py --build
-
-Speakeasy deployment is intentionally decoupled (deferred per user spec); see
-`run_speakeasy()` below for the thin adapter hook when ready to go live.
+Examples:
+  Interactive CLI (live oMLX):      .venv/bin/python main.py --cli --trace
+  Interactive CLI (always think):   .venv/bin/python main.py --cli --reasoning always
+  Single question JSON trace:       .venv/bin/python main.py --ask "What is Article 51(2)?" --trace
+  Check local oMLX server:          .venv/bin/python main.py --health
+  Build all offline indexes:        .venv/bin/python main.py --build
+  Export LangGraph visualization:   .venv/bin/python main.py --visualize
 """
 
 from __future__ import annotations
@@ -24,23 +22,24 @@ from src.kg.store import KGStore
 from src.rag.store import LegalKBStore
 
 
-def build_all_indexes(force: bool = False, with_dense: bool = True) -> None:
+def build_indexes(force: bool = False, with_dense: bool = True, rag_only: bool = False, kg_only: bool = False) -> None:
     s = get_settings()
-    print("[build] Building Hierarchical Legal KB (SQLite FTS5 + float16 embeddings)...")
-    lstore = LegalKBStore(s.legal_db_path, s.legal_emb_path, embedding_model_name=s.embedding_model)
-    lstats = lstore.ensure_ready(s.rag_docs_dir, with_dense=with_dense, force_rebuild=force)
-    lstore.close()
-    print("[build] Legal KB:", json.dumps(lstats, indent=2))
-
-    print("[build] Building Oxigraph KG + SQLite FTS5 + dense CF matrix...")
-    kstore = KGStore(s.oxigraph_dir, s.kg_sqlite_path, s.cf_npz_path, s.kg_manifest_path)
-    kstats = kstore.ensure_ready(s.dataset_dir, force_rebuild=force)
-    kstore.close()
-    print("[build] KG Store:", json.dumps(kstats, indent=2))
+    if not kg_only:
+        print("[build] Building Hierarchical Legal KB (SQLite FTS5 + float16 embeddings)...")
+        lstore = LegalKBStore(s.legal_db_path, s.legal_emb_path, embedding_model_name=s.embedding_model)
+        lstats = lstore.ensure_ready(s.rag_docs_dir, with_dense=with_dense, force_rebuild=force)
+        lstore.close()
+        print("[build] Legal KB:", json.dumps(lstats, indent=2))
+    if not rag_only:
+        print("[build] Building Oxigraph KG + SQLite FTS5 + dense CF matrix...")
+        kstore = KGStore(s.oxigraph_dir, s.kg_sqlite_path, s.cf_npz_path, s.kg_manifest_path)
+        kstats = kstore.ensure_ready(s.dataset_dir, force_rebuild=force)
+        kstore.close()
+        print("[build] KG Store:", json.dumps(kstats, indent=2))
 
 
 def run_speakeasy(agent: ConversationalAgent) -> None:
-    """Thin adapter for live Speakeasy deployment (requires `speakeasypy` + env creds)."""
+    """Thin adapter for live Speakeasy deployment (reads SPEAKEASY_* env vars)."""
     from speakeasypy import Chatroom, EventType, Speakeasy, get_logger
 
     host = os.environ.get("SPEAKEASY_HOST", "https://speakeasy.ifi.uzh.ch")
@@ -52,7 +51,7 @@ def run_speakeasy(agent: ConversationalAgent) -> None:
         try:
             res = agent.respond(message, room_id=room.room_id)
             room.post_messages(res.reply)
-            logger.info(f"[{res.route}] room={room.room_id} {res.total_ms:.0f}ms llm={res.llm_calls}")
+            logger.info(f"[{res.route}] room={room.room_id} {res.total_ms:.0f}ms llm={res.llm_calls} think={res.used_thinking}")
         except Exception:
             logger.exception(f"Room {room.room_id} failed")
             room.post_messages("Sorry, an unexpected error occurred while processing your message.")
@@ -68,19 +67,30 @@ def main() -> None:
     ap.add_argument("--cli", action="store_true", help="Interactive multi-turn terminal chat.")
     ap.add_argument("--ask", type=str, default=None, help="Answer a single message and exit.")
     ap.add_argument("--room", type=str, default="cli", help="Room/thread ID for checkpointed state.")
-    ap.add_argument("--offline", action="store_true", help="Run without calling oMLX (deterministic + extractive mode).")
+    ap.add_argument("--offline", action="store_true", help="Run without calling oMLX (deterministic + extractive).")
+    ap.add_argument("--reasoning", choices=("off", "auto", "always"), default=None, help="Adaptive CoT mode for RAG (default: auto).")
     ap.add_argument("--no-tags", action="store_true", help="Disable [FACTUAL]/[REC.]/[RAG]/[GUARDRAILS] prefix tags.")
     ap.add_argument("--parallel-rag", action="store_true", help="Split RAG evidence extraction across 2 parallel oMLX calls.")
     ap.add_argument("--trace", action="store_true", help="Print latency/token/citation telemetry per turn.")
     ap.add_argument("--health", action="store_true", help="Check local oMLX server health and exit.")
+    ap.add_argument("--visualize", action="store_true", help="Export compiled LangGraph Mermaid + PNG diagram and exit.")
     ap.add_argument("--build", action="store_true", help="Build offline Legal KB & Oxigraph KG stores.")
-    ap.add_argument("--force", action="store_true", help="Force rebuild when used with --build.")
-    ap.add_argument("--no-dense", action="store_true", help="Skip dense embeddings during --build.")
+    ap.add_argument("--rag-only", action="store_true", help="With --build, rebuild only Legal KB.")
+    ap.add_argument("--kg-only", action="store_true", help="With --build, rebuild only KG Store.")
+    ap.add_argument("--force", action="store_true", help="With --build, force rebuild even if cache matches.")
+    ap.add_argument("--no-dense", action="store_true", help="With --build, skip dense embeddings.")
     ap.add_argument("--speakeasy", action="store_true", help="Connect to Speakeasy server (reads SPEAKEASY_* env vars).")
     args = ap.parse_args()
 
     if args.build:
-        build_all_indexes(force=args.force, with_dense=not args.no_dense)
+        build_indexes(force=args.force, with_dense=not args.no_dense, rag_only=args.rag_only, kg_only=args.kg_only)
+        return
+
+    if args.visualize:
+        from src.graph.visualize import generate_visualizations
+
+        mmd, png = generate_visualizations()
+        print(f"Saved: {mmd}\nSaved: {png}")
         return
 
     if args.health:
@@ -95,6 +105,7 @@ def main() -> None:
     agent = ConversationalAgent(
         enable_llm=not args.offline,
         enable_tags=not args.no_tags,
+        reasoning_mode=args.reasoning,
         parallel_rag_extract=args.parallel_rag,
     )
     try:
@@ -111,6 +122,8 @@ def main() -> None:
                     "total_ms": res.total_ms,
                     "llm_ms": res.llm_ms,
                     "llm_calls": res.llm_calls,
+                    "llm_retries": res.llm_retries,
+                    "used_thinking": res.used_thinking,
                     "tokens": {"prompt": res.prompt_tokens, "completion": res.completion_tokens},
                     "node_timings_ms": res.node_timings_ms,
                     "verifier_notes": res.verifier_notes,
@@ -122,9 +135,9 @@ def main() -> None:
             run_speakeasy(agent)
             return
 
-        # Default to interactive CLI
-        print(f"Agent ready in {agent.startup_timings_s['total_startup']:.2f}s (mode={'offline' if args.offline else 'live oMLX'}).")
-        print("Commands: /clear (reset room state), /trace (toggle telemetry), /quit")
+        mode_str = "offline" if args.offline else f"live oMLX | reasoning={agent.reasoning_mode}"
+        print(f"Agent ready in {agent.startup_timings_s['total_startup']:.2f}s ({mode_str}).")
+        print("Commands: /clear (reset room), /trace (toggle telemetry), /quit")
         show_trace = args.trace
         while True:
             try:
@@ -147,9 +160,11 @@ def main() -> None:
             res = agent.respond(line, room_id=args.room)
             print(f"BOT> {res.reply}")
             if show_trace:
-                print(f"  [trace] route={res.route} labels={res.safety_labels} tier={res.tier_used or '-'} "
-                      f"total={res.total_ms:.1f}ms llm={res.llm_ms:.1f}ms({res.llm_calls} calls, {res.prompt_tokens}+{res.completion_tokens} tok) "
-                      f"action={res.action}")
+                print(
+                    f"  [trace] route={res.route} labels={res.safety_labels} tier={res.tier_used or '-'} "
+                    f"total={res.total_ms:.1f}ms llm={res.llm_ms:.1f}ms({res.llm_calls}c/{res.llm_retries}r, "
+                    f"{res.prompt_tokens}+{res.completion_tokens} tok, think={res.used_thinking}) action={res.action}"
+                )
     finally:
         agent.close()
 

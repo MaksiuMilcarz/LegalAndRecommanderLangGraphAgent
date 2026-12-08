@@ -104,7 +104,11 @@ class LegalKBStore:
         if self._embedder is None:
             from sentence_transformers import SentenceTransformer
 
-            self._embedder = SentenceTransformer(self.embedding_model_name)
+            # Load strictly from local cache first (eliminates HF Hub warning & network latency!)
+            try:
+                self._embedder = SentenceTransformer(self.embedding_model_name, local_files_only=True)
+            except Exception:
+                self._embedder = SentenceTransformer(self.embedding_model_name)
         return self._embedder
 
     def conn(self) -> sqlite3.Connection:

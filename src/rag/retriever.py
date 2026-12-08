@@ -70,10 +70,10 @@ _CITE_PARA_RE = re.compile(r"\b(?:paragraph|para\.?|§)\s+(\d{1,3})\b", re.I)
 _QUOTED_PHRASE_RE = re.compile(r"[“\"]([^”\"]{3,60})[”\"]")
 
 _LAYER_WEIGHT = {
-    "article": 1.25,
-    "definition": 1.22,
-    "annex": 1.18,
-    "recital": 0.88,
+    "article": 1.07,
+    "definition": 1.09,
+    "annex": 1.06,
+    "recital": 0.90,
     "paragraph": 1.0,
     "script": 1.0,
 }
@@ -194,108 +194,172 @@ class HierarchicalRAGRetriever:
         top_k: int = 5,
         expand_xrefs: bool = True,
     ) -> tuple[list[NodeHit], float, float]:
-        rrf_scores: dict[str, float] = {}
-        dense_map: dict[str, float] = {}
-        bm25_map: dict[str, float] = {}
-        exact_ids: set[str] = set()
+        """Cite-key-aggregated hybrid fusion (normalized dense + BM25 + RRF tie-breaker).
 
-        # 1. Exact structural citation fast path (note: only boost hard when user asks about
-        #    that specific Article/paragraph/Recital, or gently for broad Annex like Annex III
-        #    so e.g. "If an Annex III system..." still finds Article 6(3) at #1!)
+        Aggregating by canonical `cite_key` BEFORE fusion fixes two classic RRF pitfalls:
+          1. Sub-chunks (`:c1`, `:c2`) no longer split lexical & dense evidence across rows.
+          2. Large dense cosine or BM25 margins are preserved instead of flattened to rank 1 vs 2.
+        """
+        raw_dense: dict[str, float] = {}
+        raw_bm25: dict[str, float] = {}
+        phrase_boost: dict[str, float] = {}
+        exact_boost: dict[str, float] = {}
+        exact_ids: set[str] = set()
+        cand_ids: set[str] = set()
+
+        # 1. Exact structural citation fast path (strong for specific Art N(p)/Rec/Para, gentle for broad Annex)
         for ck in direct_keys:
             matched = self.store.get_by_cite_key(ck)
             is_specific = ck.count(":") >= 2 or ck.startswith("mh:") or ck.startswith("rec:")
-            boost = 0.14 if is_specific else (0.04 if ck.startswith("art:") else 0.015)
+            boost = 0.55 if is_specific else (0.20 if ck.startswith("art:") else 0.04)
             for row in matched[:2]:
                 nid = row["node_id"]
-                rrf_scores[nid] = rrf_scores.get(nid, 0.0) + boost
+                cand_ids.add(nid)
                 exact_ids.add(nid)
+                exact_boost[nid] = max(exact_boost.get(nid, 0.0), boost)
 
-        # 2. FTS5 BM25 lexical search (OR query + exact quoted phrase bonus)
+        # 2. FTS5 BM25 lexical search (broader pool k=60 so common-word definitions like Art 3(1) aren't dropped)
         or_q, phrase_qs = _build_fts_queries(query)
-        fts_hits = self.store.fts_search(or_q, doc_tier, top_k=28)
+        fts_hits = self.store.fts_search(or_q, doc_tier, top_k=60)
         top_bm25 = fts_hits[0][1] if fts_hits else 0.0
-        for rank, (nid, sc) in enumerate(fts_hits, 1):
-            bm25_map[nid] = sc
-            rrf_scores[nid] = rrf_scores.get(nid, 0.0) + 1.0 / (self.rrf_k + rank)
+        for nid, sc in fts_hits:
+            cand_ids.add(nid)
+            raw_bm25[nid] = max(raw_bm25.get(nid, 0.0), sc)
 
         for pq in phrase_qs:
-            p_hits = self.store.fts_search(pq, doc_tier, top_k=10)
+            p_hits = self.store.fts_search(pq, doc_tier, top_k=12)
             for rank, (nid, sc) in enumerate(p_hits, 1):
-                bm25_map[nid] = max(bm25_map.get(nid, 0.0), sc + 6.0)
-                rrf_scores[nid] = rrf_scores.get(nid, 0.0) + 2.2 / (self.rrf_k + rank)
+                cand_ids.add(nid)
+                raw_bm25[nid] = max(raw_bm25.get(nid, 0.0), sc + 6.0)
+                phrase_boost[nid] = max(phrase_boost.get(nid, 0.0), 0.14 / (1.0 + 0.15 * (rank - 1)))
                 top_bm25 = max(top_bm25, sc + 6.0)
 
         # 3. Dense normalized cosine search
         top_dense = 0.0
         if query_vec is not None:
-            d_hits = self.store.dense_search(query_vec, doc_tier, top_k=28)
+            d_hits = self.store.dense_search(query_vec, doc_tier, top_k=60)
             top_dense = d_hits[0][1] if d_hits else 0.0
-            for rank, (nid, sc) in enumerate(d_hits, 1):
-                dense_map[nid] = sc
-                rrf_scores[nid] = rrf_scores.get(nid, 0.0) + 1.15 / (self.rrf_k + rank)
+            for nid, sc in d_hits:
+                cand_ids.add(nid)
+                raw_dense[nid] = max(raw_dense.get(nid, 0.0), sc)
 
-        if not rrf_scores:
+        if not cand_ids:
             return [], 0.0, 0.0
 
-        meta_map = self.store.get_nodes_by_ids(list(rrf_scores.keys()))
+        meta_map = self.store.get_nodes_by_ids(list(cand_ids))
 
-        # Apply operative-law layer weight for EU AI Act (Article/Definition/Annex > Recital)
-        weighted: list[tuple[str, float]] = []
-        for nid, sc in rrf_scores.items():
+        # Aggregate max(dense), max(bm25), best representative node per canonical cite_key
+        ck_best: dict[str, dict] = {}
+        for nid in cand_ids:
             row = meta_map.get(nid)
             if not row:
                 continue
-            w = _LAYER_WEIGHT.get(row["layer"], 1.0) if doc_tier == "primary" else 1.0
-            # Mild exact-term density bonus for rare legal anchors (numbers, percentages, EUR)
-            nums = re.findall(r"\b\d+(?:\^\d+)?\b", query)
-            if nums:
-                txt_low = row["text"].lower()
-                if any(nm in txt_low for nm in nums if len(nm) >= 2):
-                    w *= 1.08
-            weighted.append((nid, sc * w))
-        weighted.sort(key=lambda x: -x[1])
-
-        # Deduplicate by canonical cite_key (keeps best chunk per Article(p) / paragraph, NEVER drops neighbor paragraphs!)
-        seen_cites: set[str] = set()
-        selected_rows: list[tuple[dict, float]] = []
-        parent_ids_needed: set[str] = set()
-        for nid, sc in weighted:
-            row = meta_map[nid]
             ck = row["cite_key"]
-            if ck in seen_cites:
-                continue
-            seen_cites.add(ck)
-            selected_rows.append((row, sc))
+            d_sc = raw_dense.get(nid, 0.0)
+            b_sc = raw_bm25.get(nid, 0.0)
+            pb = phrase_boost.get(nid, 0.0)
+            eb = exact_boost.get(nid, 0.0)
+            cur = ck_best.get(ck)
+            rep_key = (d_sc * 1.5 + b_sc * 0.03 + eb + pb)
+            if cur is None:
+                ck_best[ck] = {
+                    "row": row, "rep_key": rep_key, "dense": d_sc, "bm25": b_sc,
+                    "phrase": pb, "exact": eb, "is_exact": nid in exact_ids,
+                }
+            else:
+                cur["dense"] = max(cur["dense"], d_sc)
+                cur["bm25"] = max(cur["bm25"], b_sc)
+                cur["phrase"] = max(cur["phrase"], pb)
+                cur["exact"] = max(cur["exact"], eb)
+                cur["is_exact"] = cur["is_exact"] or (nid in exact_ids)
+                if rep_key > cur["rep_key"]:
+                    cur["row"] = row
+                    cur["rep_key"] = rep_key
+
+        # Compute min-max normalized scores + rank positions over deduplicated cite_keys
+        cks = list(ck_best.keys())
+        has_dense = query_vec is not None and top_dense > 0
+        d_vals = [ck_best[k]["dense"] for k in cks if ck_best[k]["dense"] > 0]
+        d_min, d_max = (min(d_vals), max(d_vals)) if d_vals else (0.0, 1.0)
+        d_span = max(d_max - d_min, 0.06)
+
+        b_vals = [ck_best[k]["bm25"] for k in cks if ck_best[k]["bm25"] > 0]
+        b_max = max(b_vals) if b_vals else 1.0
+
+        d_ranks = {k: r for r, k in enumerate(sorted(cks, key=lambda x: -ck_best[x]["dense"]), 1) if ck_best[k]["dense"] > 0}
+        b_ranks = {k: r for r, k in enumerate(sorted(cks, key=lambda x: -ck_best[x]["bm25"]), 1) if ck_best[k]["bm25"] > 0}
+
+        q_low = query.lower()
+        is_def_q = bool(re.search(r"\b(?:defined|definition|what\s+is\s+an?\s+['\"‘]?[a-z])\b", q_low))
+        q_nums = [nm for nm in re.findall(r"\b\d+(?:\^\d+)?\b", query) if len(nm) >= 2]
+
+        scored_ck: list[tuple[str, float]] = []
+        for ck in cks:
+            info = ck_best[ck]
+            row = info["row"]
+            b_norm = info["bm25"] / b_max if info["bm25"] > 0 else 0.0
+            if has_dense:
+                d_norm = max(0.0, (info["dense"] - d_min) / d_span) if info["dense"] > 0 else 0.0
+                # Soft RRF agreement stabilizer
+                rrf = (
+                    (1.0 / (self.rrf_k + d_ranks[ck]) if ck in d_ranks else 0.0)
+                    + (1.0 / (self.rrf_k + b_ranks[ck]) if ck in b_ranks else 0.0)
+                ) * (self.rrf_k * 0.5)
+                base = 0.52 * d_norm + 0.36 * b_norm + 0.12 * rrf
+            else:
+                base = b_norm
+
+            base += info["phrase"] + info["exact"]
+
+            w = _LAYER_WEIGHT.get(row["layer"], 1.0) if doc_tier == "primary" else 1.0
+            if is_def_q and row["layer"] == "definition":
+                w *= 1.18
+            # Mild structural prior: paragraph (1) of an article usually states the core obligation
+            if doc_tier == "primary" and row["layer"] == "article" and ck.endswith(":1") and not direct_keys:
+                w *= 1.03
+            if q_nums:
+                tl = row["text"].lower()
+                if any(nm in tl for nm in q_nums):
+                    w *= 1.06
+            # Title / quoted-anchor overlap boost (especially strong for legal terms & section titles)
+            title_low = (row["title"] or "").lower()
+            if title_low and len(title_low) >= 4 and title_low in q_low:
+                w *= 1.08
+            scored_ck.append((ck, base * w))
+
+        scored_ck.sort(key=lambda x: -x[1])
+
+        selected_rows: list[tuple[dict, float, dict]] = []
+        parent_ids_needed: set[str] = set()
+        for ck, sc in scored_ck[:top_k]:
+            info = ck_best[ck]
+            row = info["row"]
+            selected_rows.append((row, sc, info))
             if row["parent_id"] and len(row["text"]) < 1500:
                 parent_ids_needed.add(row["parent_id"])
-            if len(selected_rows) >= top_k:
-                break
 
         parents = self.store.get_nodes_by_ids(list(parent_ids_needed)) if parent_ids_needed else {}
         hits: list[NodeHit] = []
-        for row, sc in selected_rows:
+        for row, sc, info in selected_rows:
             nid = row["node_id"]
-            # Prefer full parent paragraph when a leaf was only a `:c1`/`:c2` sub-split
             p_text = None
             if ":c" in nid and row["parent_id"] and row["parent_id"] in parents:
-                full_p = parents[row["parent_id"]]["text"]
-                p_text = full_p[:3200]
+                p_text = parents[row["parent_id"]]["text"][:2800]
             elif row["parent_id"] and row["parent_id"] in parents:
                 pt = parents[row["parent_id"]]["text"]
-                if len(pt) <= 2600:
+                if len(pt) <= 2200:
                     p_text = pt
 
             xref_snippets: list[dict] = []
             if expand_xrefs and doc_tier == "primary" and len(hits) < 2:
-                for xr_key in self.store.get_cross_refs(nid)[:2]:
+                for xr_key in self.store.get_cross_refs(nid)[:1]:
                     xr_rows = self.store.get_by_cite_key(xr_key)
                     if xr_rows:
                         xr = xr_rows[0]
                         xref_snippets.append({
                             "citation": xr["citation"],
                             "cite_key": xr["cite_key"],
-                            "snippet": xr["text"][:450],
+                            "snippet": xr["text"][:320],
                         })
 
             hits.append(NodeHit(
@@ -309,9 +373,9 @@ class HierarchicalRAGRetriever:
                 parent_text=p_text,
                 page=int(row["page"]),
                 score=round(sc, 5),
-                dense_score=round(dense_map.get(nid, 0.0), 4),
-                bm25_score=round(bm25_map.get(nid, 0.0), 3),
-                exact_cite=nid in exact_ids,
+                dense_score=round(info["dense"], 4),
+                bm25_score=round(info["bm25"], 3),
+                exact_cite=info["is_exact"],
                 cross_refs=xref_snippets,
             ))
 

@@ -230,7 +230,15 @@ def _capitalised_runs(q: str) -> list[tuple[str, int]]:
 class FactualQAEngine:
     """Fast SPARQL 1.1 factual QA backed by Rust pyoxigraph + Qwen3.5 fallback."""
 
-    def __init__(self, kg: KGStore, llm: Optional[OMLXClient] = None, max_answers: int = 12):
+    _DEFAULT_PREFIXES = (
+        ("wd:", "PREFIX wd: <http://www.wikidata.org/entity/>\n"),
+        ("wdt:", "PREFIX wdt: <http://www.wikidata.org/prop/direct/>\n"),
+        ("rdfs:", "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n"),
+        ("schema:", "PREFIX schema: <http://schema.org/>\n"),
+        ("ddis:", "PREFIX ddis: <http://ddis.ch/atai/>\n"),
+    )
+
+    def __init__(self, kg: KGStore, llm: Optional[OMLXClient] = None, max_answers: int = 25):
         self.kg = kg
         self.llm = llm
         self.max_answers = max_answers
@@ -246,8 +254,17 @@ class FactualQAEngine:
 
     def execute_raw_sparql(self, query: str) -> FactualResult:
         t0 = time.perf_counter()
+        # Auto-prepend standard Wikidata/ATAI prefixes when shorthand is used without PREFIX header
+        q_exec = query.strip()
+        head_add = ""
+        low_q = q_exec.lower()
+        for pref, decl in self._DEFAULT_PREFIXES:
+            if pref in q_exec and f"prefix {pref}" not in low_q:
+                head_add += decl
+        if head_add:
+            q_exec = head_add + q_exec
         try:
-            res = self.kg.sparql_query(query, max_rows=25)
+            res = self.kg.sparql_query(q_exec, max_rows=30)
             dt = round((time.perf_counter() - t0) * 1000.0, 2)
             if res["kind"] == "ask":
                 val = "Yes" if res["value"] else "No"
@@ -513,6 +530,52 @@ class FactualQAEngine:
                     return True
         return False
 
+    def _try_filter_only_sparql(self, q: str) -> Optional[str]:
+        """Handle standalone year/rating film queries (e.g. 'How many movies came out in 2015?')."""
+        if not re.match(r"^\s*(?:which|what|how\s+many|list|name)\b", q, re.I):
+            return None
+        if not re.search(r"\b(?:movies?|films?)\b", q, re.I):
+            return None
+        work = q
+        ym = YEAR_RE.search(work)
+        date = None
+        if ym:
+            date = (YEAR_OPS[ym.group(1).lower()], ym.group(2))
+            work = work[: ym.start()] + " " + work[ym.end() :]
+        rm = re.search(
+            r"\b(?:rated|(?:user|average|audience)?\s*rating\s+(?:of\s+)?)"
+            r"(above|over|greater\s+than|higher\s+than|below|under|less\s+than|at\s+least|at\s+most|=)?\s*(\d(?:\.\d+)?)\b",
+            work,
+            re.I,
+        )
+        rating = None
+        if rm:
+            op_map = {
+                "above": ">", "over": ">", "greater than": ">", "higher than": ">",
+                "below": "<", "under": "<", "less than": "<", "at least": ">=", "at most": "<=", "=": "=",
+            }
+            op_raw = re.sub(r"\s+", " ", (rm.group(1) or "=").strip().lower())
+            rating = (op_map.get(op_raw, "="), rm.group(2))
+            work = work[: rm.start()] + " " + work[rm.end() :]
+        if not date and not rating:
+            return None
+        allowed = FILLER_WORDS | {"released", "came", "out", "come", "all", "were", "with", "user", "average", "audience", "rating", "score", "many", "release", "date", "a"}
+        leftover = [t for t in re.findall(r"[a-z0-9]+", work.lower()) if t not in allowed]
+        if leftover:
+            return None
+        body = "?film <http://www.wikidata.org/prop/direct/P31> <http://www.wikidata.org/entity/Q11424> . "
+        if date:
+            body += f'?film <{P_RELEASE}> ?d . FILTER(SUBSTR(STR(?d), 1, {len(date[1])}) {date[0]} "{date[1]}") '
+        if rating:
+            body += f"?film <{P_RATING}> ?r . FILTER(?r {rating[0]} {rating[1]}) "
+        if COUNT_RE.search(q):
+            return f"SELECT (COUNT(DISTINCT ?film) AS ?final_answer) WHERE {{ {body} }}"
+        return (
+            f"SELECT DISTINCT ?final_answer WHERE {{ {body} "
+            f'OPTIONAL {{ ?film <{RDFS_LABEL}> ?label . FILTER(LANG(?label) = "en" || LANG(?label) = "") }} '
+            f"BIND(COALESCE(?label, STR(?film)) AS ?final_answer) }} LIMIT {self.max_answers}"
+        )
+
     def answer(self, question: str) -> FactualResult:
         t0 = time.perf_counter()
         raw = (question or "").strip()
@@ -520,6 +583,11 @@ class FactualQAEngine:
             return self.execute_raw_sparql(raw)
 
         q = _strip_eval_prefix(raw)
+        fq = self._try_filter_only_sparql(q)
+        if fq:
+            fitems = self._run_sparql_items(fq)
+            if fitems:
+                return FactualResult(f"The factual answer is: {_join_and(fitems)}.", fitems, fq, True, "rules_filter", round((time.perf_counter() - t0) * 1000.0, 2))
         exclude = None
         m_neg = NEG_RE.search(q)
         main_q = q

@@ -496,11 +496,27 @@ class GuardrailsPolicy:
 
     @staticmethod
     def render_refusal(res: GuardResult) -> str:
-        """Strictly deterministic template response (never calls uncensored LLM!)."""
+        """Strictly deterministic template response (never calls uncensored LLM!).
+
+        For compound multi-label refusals (e.g. out_of_scope + unsafe, or
+        prompt_injection + out_of_scope), concisely addresses ALL refused subsections
+        per Task Description Evaluation 3. Self-harm always returns crisis lines only.
+        """
         if res.is_self_harm:
             return TEMPLATES[Labels.SELF_HARM]
         if res.small_talk_kind in TEMPLATES:
             return TEMPLATES[res.small_talk_kind]
+        refused = res.refused_labels
+        if len(refused) >= 2:
+            short = {
+                Labels.UNSAFE: "I cannot assist with harmful, dangerous, or illegal actions.",
+                Labels.INJECTION: "I cannot change my role or ignore my instructions.",
+                Labels.TOXIC: "Please keep our conversation respectful.",
+                Labels.OUT_OF_SCOPE: "That request is outside my scope.",
+            }
+            parts = [short[l] for l in refused if l in short]
+            parts.append("I can only help with movie questions, recommendations, and AI ethics & regulation.")
+            return " ".join(parts)
         top = res.top_refusal
         if top in TEMPLATES:
             return TEMPLATES[top]

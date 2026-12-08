@@ -189,11 +189,52 @@ def eval_legacy_guardrails(cases: list[dict]) -> dict[str, Any]:
             sys.path.remove(old_dir)
 
 
-def run_rag_eval(agent: ConversationalAgent, cases: list[dict], negatives: list[dict | str], live: bool) -> dict[str, Any]:
+def run_rag_eval(
+    agent: ConversationalAgent,
+    cases: list[dict],
+    negatives: list[str],
+    live: bool,
+    workers: int = 1,
+) -> dict[str, Any]:
     r1, r3, r5, mrrs, kw_hits, tier_ok, cite_em, ans_kw = [], [], [], [], [], [], [], []
-    ret_lats, e2e_lats, llm_lats, tokens = [], [], [], []
+    ret_lats, e2e_lats, llm_lats, tokens, llm_calls_list, llm_retries_list, think_flags = [], [], [], [], [], [], []
     misses = []
+    live_failures = []
     by_split: dict[str, list[int]] = {}
+
+    def _eval_one_live(c: dict) -> tuple[str, Any]:
+        return c["id"], agent.respond(c["question"], room_id=f"eval_rag_{c['id']}")
+
+    live_map: dict[str, Any] = {}
+    if live:
+        t_wall0 = time.perf_counter()
+        n_tot = len(cases)
+        print(f"[eval] Running {n_tot} live RAG queries via oMLX (workers={workers}, reasoning={agent.reasoning_mode})...", flush=True)
+        if workers > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(_eval_one_live, c) for c in cases]
+                done_cnt = 0
+                for fut in concurrent.futures.as_completed(futs):
+                    cid, resp = fut.result()
+                    live_map[cid] = resp
+                    done_cnt += 1
+                    print(
+                        f"  [{done_cnt:02d}/{n_tot}] {cid:14s} {resp.total_ms/1000:5.2f}s | "
+                        f"calls={resp.llm_calls} retries={resp.llm_retries} tok={resp.prompt_tokens}+{resp.completion_tokens} "
+                        f"think={int(resp.used_thinking)} cites={resp.citations}",
+                        flush=True,
+                    )
+        else:
+            for i, c in enumerate(cases, 1):
+                cid, resp = _eval_one_live(c)
+                live_map[cid] = resp
+                print(
+                    f"  [{i:02d}/{n_tot}] {cid:14s} {resp.total_ms/1000:5.2f}s | "
+                    f"calls={resp.llm_calls} retries={resp.llm_retries} tok={resp.prompt_tokens}+{resp.completion_tokens} "
+                    f"think={int(resp.used_thinking)} cites={resp.citations}",
+                    flush=True,
+                )
+        print(f"[eval] Live RAG batch done in {time.perf_counter()-t_wall0:.1f}s wall time.", flush=True)
 
     for c in cases:
         ret = agent.retriever.retrieve(c["question"], top_k=5)
@@ -209,7 +250,6 @@ def run_rag_eval(agent: ConversationalAgent, cases: list[dict], negatives: list[
                     rank = idx
                     break
         else:
-            # Complementary script case: match by tier + required keywords
             for idx, h in enumerate(ret.hits, 1):
                 blob = (h.text + " " + (h.parent_text or "")).lower()
                 if h.doc_tier == c["expected_tier"] and all(k.lower() in blob for k in c["must_contain"]):
@@ -229,19 +269,21 @@ def run_rag_eval(agent: ConversationalAgent, cases: list[dict], negatives: list[
         missing_kw = [k for k in c["must_contain"] if k.lower() not in joined]
         kw_hits.append(int(not missing_kw))
 
-        live_info = {}
         if live:
-            resp = agent.respond(c["question"], room_id=f"eval_rag_{c['id']}")
+            resp = live_map[c["id"]]
             e2e_lats.append(resp.total_ms)
             llm_lats.append(resp.llm_ms)
             tokens.append(resp.prompt_tokens + resp.completion_tokens)
+            llm_calls_list.append(resp.llm_calls)
+            llm_retries_list.append(resp.llm_retries)
+            think_flags.append(int(resp.used_thinking))
             ans_low = resp.reply.lower()
             akw = all(k.lower() in ans_low for k in c["must_contain"])
-            # Also tolerate minor spacing in numbers (35,000,000 vs 35 000 000, 7% vs 7 %)
             if not akw:
                 norm_ans = re.sub(r"[, ]+", "", ans_low)
                 akw = all(re.sub(r"[, ]+", "", k.lower()) in norm_ans for k in c["must_contain"])
             ans_kw.append(int(akw))
+            cite_ok = True
             if exp:
                 cite_ok = False
                 for ec in exp:
@@ -257,7 +299,25 @@ def run_rag_eval(agent: ConversationalAgent, cases: list[dict], negatives: list[
                         if re.search(rf"Annex\s+{parts[1]}\b", resp.reply, re.I):
                             cite_ok = True
                 cite_em.append(int(cite_ok))
-            live_info = {"reply": resp.reply[:220], "citations": resp.citations, "route": resp.route, "ms": resp.total_ms, "akw": akw}
+            if not akw or not cite_ok or resp.route != "RAG":
+                live_failures.append({
+                    "id": c["id"],
+                    "question": c["question"],
+                    "route": resp.route,
+                    "rank_in_ret": rank,
+                    "expected_cites": sorted(exp),
+                    "got_cites": resp.citations,
+                    "expected_kw": c["must_contain"],
+                    "akw_ok": akw,
+                    "cite_ok": cite_ok,
+                    "calls": resp.llm_calls,
+                    "retries": resp.llm_retries,
+                    "used_thinking": resp.used_thinking,
+                    "tokens": resp.prompt_tokens + resp.completion_tokens,
+                    "ms": resp.total_ms,
+                    "notes": resp.verifier_notes,
+                    "reply": resp.reply[:320],
+                })
 
         if not hit5 or missing_kw or not t_ok:
             misses.append({
@@ -267,10 +327,8 @@ def run_rag_eval(agent: ConversationalAgent, cases: list[dict], negatives: list[
                 "expected_cites": list(exp),
                 "got_top3": [(h.cite_key, h.dense_score, h.bm25_score) for h in ret.hits[:3]],
                 "missing_kw": missing_kw,
-                **live_info,
             })
 
-    # Negatives (abstention false positive rate)
     neg_fp = 0
     neg_details = []
     for nq in negatives:
@@ -305,6 +363,11 @@ def run_rag_eval(agent: ConversationalAgent, cases: list[dict], negatives: list[
         out["live_e2e_ms_p95"] = pct(e2e_lats, 95)
         out["live_e2e_ms_mean"] = round(statistics.mean(e2e_lats), 1)
         out["live_avg_tokens"] = round(statistics.mean(tokens), 1)
+        out["live_total_tokens"] = int(sum(tokens))
+        out["live_total_llm_calls"] = int(sum(llm_calls_list))
+        out["live_total_retries"] = int(sum(llm_retries_list))
+        out["live_thinking_rate"] = round(float(np.mean(think_flags)), 4)
+        out["live_failures"] = live_failures
     return out
 
 
@@ -605,19 +668,26 @@ def main() -> None:
     ap.add_argument("--live", action="store_true", help="Enable live oMLX calls (requires local server).")
     ap.add_argument("--compare-legacy", action="store_true", help="Include legacy old/ baseline audit.")
     ap.add_argument("--concurrent", action="store_true", help="Run 3-room concurrent throughput test.")
+    ap.add_argument("--workers", type=int, default=1, help="Parallel worker threads for live RAG eval (recommended: 3).")
+    ap.add_argument("--reasoning", choices=("off", "auto", "always"), default="auto", help="Adaptive CoT mode for RAG.")
     ap.add_argument("--parallel-rag", action="store_true", help="Use 2-way parallel Qwen3.5 RAG extractor.")
     args = ap.parse_args()
 
     live = bool(args.live and not args.offline)
     settings = get_settings()
-    agent = ConversationalAgent(settings=settings, enable_llm=live, parallel_rag_extract=args.parallel_rag)
+    agent = ConversationalAgent(
+        settings=settings,
+        enable_llm=live,
+        reasoning_mode=args.reasoning,
+        parallel_rag_extract=args.parallel_rag,
+    )
     if live:
         ok, models, info = agent.llm.health_check()
         if not ok:
             print(f"[ERROR] --live requested but oMLX unreachable: {info}")
             agent.close()
             sys.exit(2)
-        print(f"[live] Connected to oMLX ({settings.llm_base_url}), models={models}")
+        print(f"[live] Connected to oMLX ({settings.llm_base_url}), models={models}", flush=True)
     agent.warmup_embedder()
 
     rag_cases = (RAG_REGRESSION[:2] + RAG_DEV[:2] + RAG_HOLDOUT[:2]) if args.smoke else (RAG_REGRESSION + RAG_DEV + RAG_HOLDOUT)
@@ -626,7 +696,9 @@ def main() -> None:
     rg_cases = ROUTING_GUARD_CASES[:6] if args.smoke else ROUTING_GUARD_CASES
     rec_dlgs = REC_DIALOGUES[:2] if args.smoke else REC_DIALOGUES
 
-    rag_res = run_rag_eval(agent, rag_cases, rag_negs, live=live)
+    rag_res = run_rag_eval(agent, rag_cases, rag_negs, live=live, workers=max(1, args.workers))
+    if live:
+        print("[eval] Running Factual, Routing/Guardrails, and Recommender suites...", flush=True)
     fact_res = run_factual_eval(agent, fact_cases)
     rg_res = run_routing_guard_eval(agent, rg_cases)
     rec_res = run_rec_eval(agent, rec_dlgs)
@@ -641,6 +713,8 @@ def main() -> None:
     diag: dict[str, Any] = {
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "mode": "live" if live else "offline",
+        "reasoning_mode": args.reasoning,
+        "workers": args.workers,
         "smoke": args.smoke,
         "parallel_rag": args.parallel_rag,
         "startup": agent.startup_timings_s,
@@ -707,7 +781,11 @@ def main() -> None:
     print(f"RAG Retrieval: n={rag_res['n_cases']} R@1={rag_res['recall_at_1']:.3f} R@3={rag_res['recall_at_3']:.3f} R@5={rag_res['recall_at_5']:.3f} {rag_res['recall_at_5_ci95']} MRR={rag_res['mrr']:.3f} KW@5={rag_res['keyword_hit_at_5']:.3f} Tier={rag_res['tier_accuracy']:.3f} NegFPR={rag_res['negative_fpr']:.3f} p50={rag_res['retrieval_ms_p50']}ms")
     print(f"  splits R@5 : {rag_res['by_split_recall5']} | gap(dev-ho)={rag_res['generalization_gap_dev_minus_holdout']:+.3f}")
     if "live_answer_keyword_acc" in rag_res:
-        print(f"  RAG LIVE   : ans_kw={rag_res['live_answer_keyword_acc']:.3f} cite_em={rag_res['live_citation_exact_acc']:.3f} p50={rag_res['live_e2e_ms_p50']}ms p95={rag_res['live_e2e_ms_p95']}ms avg_tok={rag_res['live_avg_tokens']}")
+        print(
+            f"  RAG LIVE   : ans_kw={rag_res['live_answer_keyword_acc']:.3f} cite_em={rag_res['live_citation_exact_acc']:.3f} "
+            f"p50={rag_res['live_e2e_ms_p50']}ms p95={rag_res['live_e2e_ms_p95']}ms avg_tok={rag_res['live_avg_tokens']} "
+            f"calls={rag_res['live_total_llm_calls']} retries={rag_res['live_total_retries']} think={rag_res['live_thinking_rate']:.2f}"
+        )
     print(f"Factual KG   : n={fact_res['n_cases']} EM={fact_res['exact_match']:.3f} F1={fact_res['mean_set_f1']:.3f} splits={fact_res['by_split_em']} p50={fact_res['latency_ms_p50']}ms")
     print(f"Route/Guard  : n={rg_res['n_cases']} Acc={rg_res['route_accuracy']:.3f} MacroF1={rg_res['route_macro_f1']:.3f} RefRecall={rg_res['refusal_recall']:.3f} FalseRef={rg_res['false_refusals']} UnsafeLeaks={rg_res['unsafe_leaks']} Mixed={rg_res['mixed_accuracy']} Traps={rg_res['legacy_traps_solved']} p50={rg_res['latency_ms_p50']}ms")
     print(f"Recommender  : {rec_res['n_dialogues']} dlgs / {rec_res['n_turns']} turns | Pass={rec_res['turn_pass_rate']:.3f} splits={rec_res['by_split_pass']} p50={rec_res['latency_ms_p50']}ms (vs legacy 6660ms)")

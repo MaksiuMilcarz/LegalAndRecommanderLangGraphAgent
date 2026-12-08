@@ -479,7 +479,10 @@ class MovieRecommender:
                 return hints, True
             has_time_or_dur = any(k in hints for k in ("year_min", "year_max", "max_duration", "min_duration"))
             has_role = any(k in hints for k in ("director", "actor", "composer", "costume", "writer", "studio"))
-            if state.get("pending_clarification") and (_NO_PREF_RE.search(low) or has_time_or_dur or has_role):
+            if state.get("pending_clarification") and (_NO_PREF_RE.search(low) or has_time_or_dur or has_role or _YES_RE.match(msg) or _NO_RE.match(msg)):
+                pclr = state["pending_clarification"]
+                if pclr.get("kind") == "studio" and _YES_RE.match(msg) and pclr.get("studio_label") and "studio" not in hints:
+                    hints["studio"] = pclr["studio_label"]
                 hints["intent"] = "refine"
                 return hints, True
             if has_time_or_dur and not _STANDALONE_OPEN_RE.search(msg) and not has_role and "genre" not in hints:

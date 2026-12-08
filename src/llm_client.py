@@ -121,6 +121,7 @@ class LLMCallMeta:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     used_schema: bool = False
+    retries: int = 0
     ok: bool = True
     error: Optional[str] = None
 
@@ -247,11 +248,12 @@ class OMLXClient:
 
         raw, pt, ct, err = _call(with_schema=use_json_schema)
         used = use_json_schema
+        retries = 0
         parsed = self._validate(raw, schema_cls) if not err else None
 
         # Retry once without grammar constraint ONLY when oMLX returned malformed non-object
-        # (observed in Spike test 3 where constrained mode emitted bare array on 1 prompt)
         if parsed is None and use_json_schema and (err is None or "400" in err or "response_format" in err):
+            retries = 1
             raw2, pt2, ct2, err2 = _call(with_schema=False)
             pt += pt2
             ct += ct2
@@ -267,6 +269,7 @@ class OMLXClient:
             prompt_tokens=pt,
             completion_tokens=ct,
             used_schema=used,
+            retries=retries,
             ok=parsed is not None,
             error=err if parsed is None else None,
         )
